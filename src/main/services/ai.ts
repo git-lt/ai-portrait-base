@@ -1,0 +1,847 @@
+import { DatabaseService } from './database.js';
+import { FileService } from './files.js';
+import { LoggerService } from './logger.js';
+import fs from 'node:fs';
+
+export type TestModelCategory = 'image-recognition' | 'image-generation';
+
+export type ImageQuality = 'low' | 'medium' | 'high';
+export type ResolutionTier = '1k' | '2k' | '4k';
+export type AspectRatio =
+  | '1:1'
+  | '16:9'
+  | '9:16'
+  | '4:3'
+  | '3:4'
+  | '3:2'
+  | '2:3'
+  | '4:5'
+  | '5:4';
+
+export type ImageGenOptions = {
+  quality?: ImageQuality;
+  resolution?: ResolutionTier;
+  aspectRatio?: AspectRatio;
+};
+
+/** 分辨率档位对应长边像素 */
+const RESOLUTION_LONG_EDGE: Record<ResolutionTier, number> = {
+  '1k': 1024,
+  '2k': 2048,
+  '4k': 4096
+};
+
+/** 由分辨率档位 + 比例计算 OpenAI 标准的 size 字段（"{w}x{h}"，长边对齐档位） */
+function computeSize(resolution: ResolutionTier, ratio: AspectRatio): string {
+  const longEdge = RESOLUTION_LONG_EDGE[resolution];
+  const [w, h] = ratio.split(':').map(Number);
+  let width: number;
+  let height: number;
+  if (w >= h) {
+    width = longEdge;
+    height = Math.round((longEdge * h) / w);
+  } else {
+    height = longEdge;
+    width = Math.round((longEdge * w) / h);
+  }
+  // 取偶数，避免个别 Provider 对奇数尺寸报错
+  if (width % 2 !== 0) width += 1;
+  if (height % 2 !== 0) height += 1;
+  return `${width}x${height}`;
+}
+
+export type TestModelPayload = {
+  category: TestModelCategory;
+  baseUrl: string;
+  apiKey: string;
+  modelId: string;
+  prompt: string;
+  /** 输入图片在本地的绝对路径（image-recognition 必填；image-generation 可选，作图生图参考） */
+  imagePath?: string;
+  /** 图片生成专用参数 */
+  imageGen?: ImageGenOptions;
+};
+
+export type TestModelResult =
+  | {
+      ok: true;
+      /** text：纯文本回复；image：base64（不含 data: 前缀） */
+      kind: 'text' | 'image';
+      content: string;
+      /** 当 kind=image 且来自远程 url 时，落盘后的本地路径 */
+      savedPath?: string;
+      mimeType?: string;
+      latencyMs: number;
+    }
+  | { ok: false; error: string };
+
+/** 证件照生成入参 */
+export type GeneratePayload = {
+  inputPath: string;
+  templateId: string;
+  category: string;
+  params: {
+    prompt?: string;
+    backgroundColor?: string;
+    sizePreset?: string;
+    resolution?: string;
+    [k: string]: unknown;
+  };
+};
+
+export type GenerateResult =
+  | { ok: true; mimeType: string; width: number; height: number; buffer: Buffer }
+  | { ok: false; error: string };
+
+/** 模型配置行（model_configs 表）的最小子集 */
+type ModelConfigRow = {
+  id: string;
+  baseUrl: string;
+  apiKey: string;
+  modelId: string;
+  category: string;
+};
+
+/** 证件照生成兜底提示词（前端未传 prompt 时使用） */
+const DEFAULT_CERTIFICATE_PROMPT =
+  '专业证件照，正面免冠半身，五官清晰，中性表情，光线均匀，皮肤自然，高清写实，保留本人特征';
+
+/** 预处理（清晰化 + 全身转半身 + 3:4 竖图）提示词 */
+const PREFETCH_PROMPT = [
+  '严格保持与原图完全一致的面部解剖结构、人物身份特征。',
+  '保留原始表情、视线、姿势，不允许任何偏差。',
+  '服装、头发、皮肤与背景元素的结构和设计必须完全不变。',
+  '以自然真实的方式恢复细节层次。增强毛孔、细纹、发丝、睫毛、织物纹理、缝线与材质边缘，同时避免引入任何风格化效果。',
+  '严格保留原始色彩科学、白平衡与明暗层次关系。光照方向、强度、对比度与阴影表现必须与原图精准一致，仅提升清晰度并扩展动态范围。不允许重新布光或改变形体。',
+  '去除所有颗粒噪点。应用受控锐化与高频细节重建。去除压缩伪影与噪声，同时保留真实纹理。禁止磨皮、塑料感皮肤或人为光泽。',
+  '整张图像中的面部特征必须保持一致，解剖结构连贯，边缘干净稳定。',
+  '负面约束：禁止形变、面部漂移、修改手部、透视扭曲、添加文字或图形、虚构细节、风格化渲染。',
+  '最终输出必须呈现为与参考图完全一致的真实照片级超分辨率增强效果，仅在清晰度、锐度与分辨率上得到提升。',
+  '将画面裁剪为半身像，比例严格 3:4 竖图，头部位于上方，保留肩部以上至胸部。'
+].join('');
+
+/** resolution 档位 → 与证件照 3:4 比例适配的实际尺寸（{w}x{h}，长边对齐，偶数） */
+function computeCertificateSize(resolution?: string): string {
+  const longEdge = resolution === '4k' ? 4096 : resolution === '1k' ? 1024 : 2048;
+  // 证件照为 3:4 竖图
+  const width = Math.round((longEdge * 3) / 4);
+  const height = longEdge;
+  return `${width % 2 ? width + 1 : width}x${height % 2 ? height + 1 : height}`;
+}
+
+export class AiService {
+  constructor(
+    private db: DatabaseService,
+    private files: FileService,
+    private logger: LoggerService
+  ) {}
+
+  /**
+   * 生成图片（任务驱动入口）。
+   * - 读取默认 image-generation 模型配置；
+   * - 以 inputPath 为参考图走 multipart /images/edits（图生图）；
+   * - 返回真实图片字节。
+   */
+  async generate(payload: GeneratePayload): Promise<GenerateResult> {
+    if (!payload?.inputPath) return { ok: false, error: '缺少输入图片' };
+
+    const model = this.getDefaultModel('image-generation');
+    if (!model) {
+      return { ok: false, error: '未配置默认的图片生成模型，请先到「设置」页配置并设为默认' };
+    }
+
+    if (!fs.existsSync(payload.inputPath)) {
+      return { ok: false, error: '输入图片文件不存在' };
+    }
+
+    const baseUrl = this.normalizeBaseUrl(model.baseUrl.trim());
+    const tag = payload.category === 'prefetch' || payload.templateId === 'prefetch-enhance' ? 'prefetch' : 'generate';
+
+    try {
+      // 预处理任务：清晰化 + 全身转半身 + 3:4 竖图，走独立的提示词
+      if (payload.category === 'prefetch' || payload.templateId === 'prefetch-enhance') {
+        this.logger.info('AiService:prefetch', '开始预处理', {
+          model: model.modelId,
+          baseUrl,
+          inputPath: payload.inputPath
+        });
+        return await this.prefetchEnhance(baseUrl, model.apiKey.trim(), model.modelId, payload.inputPath, payload.params?.resolution, payload.params?.quality as string | undefined);
+      }
+
+      const prompt = this.buildCertificatePrompt(payload.params || {});
+      const referenceImage = typeof payload.params?.referenceImage === 'string'
+        ? payload.params.referenceImage
+        : undefined;
+      const finalPrompt = referenceImage ? this.buildMultiImagePrompt(prompt) : prompt;
+
+      this.logger.info('AiService:generate', '开始生成', {
+        model: model.modelId,
+        baseUrl,
+        inputPath: payload.inputPath,
+        referenceImage: referenceImage || null,
+        prompt: finalPrompt.slice(0, 160)
+      });
+
+      return await this.editImageForGeneration(
+        baseUrl,
+        model.apiKey.trim(),
+        model.modelId,
+        finalPrompt,
+        payload.inputPath,
+        payload.params?.resolution,
+        payload.params?.quality as string | undefined,
+        referenceImage,
+        payload.params?.aspectRatio as string | undefined
+      );
+    } catch (err) {
+      // safeFetch abort / 网络错误：统一转成失败结果，避免 UnhandledPromiseRejection
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`AiService:${tag}`, `生成失败 · ${msg}`);
+      return { ok: false, error: `生成失败：${msg}` };
+    }
+  }
+
+  /** 预处理增强：复用图生图 multipart 协议，固定提示词，3:4 竖图 */
+  private async prefetchEnhance(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    imagePath: string,
+    resolution?: string,
+    quality?: string
+  ): Promise<GenerateResult> {
+    return this.editImageForGeneration(baseUrl, apiKey, modelId, PREFETCH_PROMPT, imagePath, resolution || '2k', quality);
+  }
+
+  /**
+   * 证件照最终提示词：前端已按表单选择拼装好完整 prompt，
+   * 这里仅做兜底（为空时用默认模板）。
+   */
+  private buildCertificatePrompt(params: GeneratePayload['params']): string {
+    return params.prompt?.trim() || DEFAULT_CERTIFICATE_PROMPT;
+  }
+
+  /** 多图生成时强制声明图片角色：第一张底片，第二张参考图。 */
+  private buildMultiImagePrompt(prompt: string): string {
+    return [
+      '输入图片说明：第一张图片是底片人物身份来源，第二张图片是参考图风格、构图、姿态来源。',
+      '请以第一张底片中的人物作为唯一身份来源，严格保留其面部、五官、脸型、肤色、发型、头型、身形与整体气质。',
+      '请参考第二张参考图的画面风格、构图、姿态、场景、服装氛围与光线，将第二张图中的人物替换为第一张图中的人物形象。',
+      prompt
+    ].join('\n');
+  }
+
+  /**
+   * 图生图生成（multipart /images/edits），返回图片 Buffer。
+   * 与 testImageEdit 协议一致，但不落盘，直接把 base64 还原为 Buffer 返回。
+   */
+  private async editImageForGeneration(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    imagePath: string,
+    resolution?: string,
+    quality?: string,
+    referenceImagePath?: string,
+    aspectRatio?: string
+  ): Promise<GenerateResult> {
+    const buffer = fs.readFileSync(imagePath);
+    const ext = imagePath.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+    const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
+    const filename = ext === 'png' ? 'identity-base.png' : 'identity-base.jpg';
+
+    const form = new FormData();
+    form.append('model', modelId);
+    form.append('prompt', prompt);
+    form.append('image', new Blob([buffer], { type: mime }), filename);
+    if (referenceImagePath) {
+      if (!fs.existsSync(referenceImagePath)) return { ok: false, error: '参考图文件不存在' };
+      const refBuffer = fs.readFileSync(referenceImagePath);
+      const refExt = referenceImagePath.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+      const refMime = refExt === 'png' ? 'image/png' : 'image/jpeg';
+      const refFilename = refExt === 'png' ? 'style-reference.png' : 'style-reference.jpg';
+      form.append('image', new Blob([refBuffer], { type: refMime }), refFilename);
+    }
+    form.append('response_format', 'b64_json');
+    const size = this.resolveSize({ resolution: resolution as ResolutionTier, aspectRatio: aspectRatio as AspectRatio }) || computeCertificateSize(resolution);
+    form.append('size', size);
+    if (quality) form.append('quality', quality);
+
+    const { res, latencyMs } = await this.safeFetch(`${baseUrl}/images/edits`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form
+    }, 'generate');
+    if (!res.ok) return this.httpError(res, latencyMs) as Promise<GenerateResult>;
+
+    const parsed = await this.parseJsonSafely(res, 'generate');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const data = parsed.data as { data?: Array<{ b64_json?: string; url?: string }> };
+    const item = data?.data?.[0];
+    if (!item) return { ok: false, error: '响应中没有生成结果' };
+
+    if (item.b64_json) {
+      return {
+        ok: true,
+        mimeType: 'image/png',
+        width: 0,
+        height: 0,
+        buffer: Buffer.from(item.b64_json, 'base64')
+      };
+    }
+    if (item.url) {
+      const downloaded = await this.downloadImage(item.url, latencyMs);
+      if (!downloaded.ok) return downloaded;
+      return {
+        ok: true,
+        mimeType: downloaded.mimeType || 'image/png',
+        width: 0,
+        height: 0,
+        buffer: Buffer.from(downloaded.content, 'base64')
+      };
+    }
+    return { ok: false, error: '响应中未包含图片（b64_json 或 url）' };
+  }
+
+  /** 查询某分类下默认启用的模型；查不到返回 null */
+  private getDefaultModel(category: 'image-generation' | 'image-recognition'): ModelConfigRow | null {
+    const row = this.db.raw().prepare(
+      `SELECT id, baseUrl, apiKey, modelId, category FROM model_configs
+       WHERE category = ? AND isDefault = 1 AND enabled = 1 LIMIT 1`
+    ).get(category) as ModelConfigRow | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * 测试模型连通性与可用性。按分类分派到不同协议：
+   * - image-recognition：OpenAI 兼容 /chat/completions（多模态，图片必填）
+   * - image-generation：有参考图 → /images/edits（图生图）；无图 → /images/generations（文生图）
+   */
+  async testModel(payload: TestModelPayload): Promise<TestModelResult> {
+    const baseUrl = this.normalizeBaseUrl((payload.baseUrl || '').trim());
+    const apiKey = (payload.apiKey || '').trim();
+    const modelId = (payload.modelId || '').trim();
+    const prompt = (payload.prompt || '').trim();
+
+    if (!baseUrl) return { ok: false, error: '缺少 BaseUrl' };
+    if (!apiKey) return { ok: false, error: '缺少 APIKey' };
+    if (!modelId) return { ok: false, error: '缺少模型ID' };
+    if (!prompt) return { ok: false, error: '缺少测试 Prompt' };
+
+    this.logger.info('AiService', 'testModel 开始', {
+      category: payload.category,
+      model: modelId,
+      baseUrl,
+      prompt: prompt.slice(0, 120),
+      imagePath: payload.imagePath || null,
+      imageGen: payload.imageGen || undefined
+    });
+
+    try {
+      switch (payload.category) {
+        case 'image-recognition':
+          return await this.testVision(baseUrl, apiKey, modelId, prompt, payload.imagePath);
+        case 'image-generation':
+          return await this.testImageGeneration(baseUrl, apiKey, modelId, prompt, payload.imagePath, payload.imageGen);
+        default:
+          return { ok: false, error: `不支持的模型分类：${payload.category}` };
+      }
+    } catch (err) {
+      // safeFetch abort / 网络错误：统一转成失败结果，避免 UnhandledPromiseRejection
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error('AiService', `测试失败 · ${msg}`);
+      return { ok: false, error: `测试失败：${msg}` };
+    }
+  }
+
+  /* ---------------- 文本对话 / 图片识别（多模态对话） ---------------- */
+  private async testTextChat(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string
+  ): Promise<TestModelResult> {
+    const { res, latencyMs } = await this.safeFetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: this.jsonHeaders(apiKey),
+      body: JSON.stringify({
+        model: modelId,
+        messages: [{ role: 'user', content: prompt }],
+        stream: false
+      })
+    }, 'text-chat');
+
+    if (!res.ok && res.status === 405) {
+      return this.testTextResponses(baseUrl, apiKey, modelId, prompt);
+    }
+    if (!res.ok) return this.httpError(res, latencyMs);
+
+    const parsed = await this.parseJsonSafely(res, 'text-chat');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const data = parsed.data as { choices?: Array<{ message?: { content?: string } }> };
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content) {
+      return { ok: false, error: '响应中没有有效的文本内容' };
+    }
+    return { ok: true, kind: 'text', content, latencyMs };
+  }
+
+  private async testTextResponses(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string
+  ): Promise<TestModelResult> {
+    const { res, latencyMs } = await this.safeFetch(`${baseUrl}/responses`, {
+      method: 'POST',
+      headers: this.jsonHeaders(apiKey),
+      body: JSON.stringify({
+        model: modelId,
+        input: prompt
+      })
+    }, 'text-responses');
+    if (!res.ok) return this.httpError(res, latencyMs);
+
+    const parsed = await this.parseJsonSafely(res, 'text-responses');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const data = parsed.data as {
+      output_text?: string;
+      output?: Array<{ content?: Array<{ text?: string }> }>;
+    };
+    const content = data.output_text || data.output?.flatMap((item) => item.content || [])
+      .map((item) => item.text)
+      .filter((item): item is string => Boolean(item))
+      .join('\n');
+    if (typeof content !== 'string' || !content) {
+      return { ok: false, error: '响应中没有有效的文本内容' };
+    }
+    return { ok: true, kind: 'text', content, latencyMs };
+  }
+
+  private async testVision(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    imagePath?: string
+  ): Promise<TestModelResult> {
+    if (!imagePath) return this.testTextChat(baseUrl, apiKey, modelId, prompt);
+    const imageData = this.readImageData(imagePath);
+    if (!imageData.ok) return { ok: false, error: imageData.error };
+    const dataUrl = `data:${imageData.mimeType};base64,${imageData.b64}`;
+
+    const { res, latencyMs } = await this.safeFetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: this.jsonHeaders(apiKey),
+      body: JSON.stringify({
+        model: modelId,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: dataUrl } }
+            ]
+          }
+        ],
+        stream: false
+      })
+    }, 'vision');
+
+    // 部分 GPT-5 / 网关只支持 Responses API，/chat/completions 会返回 405。
+    if (!res.ok && res.status === 405) {
+      return this.testVisionResponses(baseUrl, apiKey, modelId, prompt, dataUrl);
+    }
+    if (!res.ok) return this.httpError(res, latencyMs);
+
+    const parsed = await this.parseJsonSafely(res, 'vision');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const data = parsed.data as { choices?: Array<{ message?: { content?: string } }> };
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content) {
+      return { ok: false, error: '响应中没有有效的文本内容' };
+    }
+    return { ok: true, kind: 'text', content, latencyMs };
+  }
+
+  private async testVisionResponses(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    dataUrl: string
+  ): Promise<TestModelResult> {
+    const { res, latencyMs } = await this.safeFetch(`${baseUrl}/responses`, {
+      method: 'POST',
+      headers: this.jsonHeaders(apiKey),
+      body: JSON.stringify({
+        model: modelId,
+        input: [
+          {
+            role: 'user',
+            content: [
+              { type: 'input_text', text: prompt },
+              { type: 'input_image', image_url: dataUrl }
+            ]
+          }
+        ]
+      })
+    }, 'vision-responses');
+    if (!res.ok) return this.httpError(res, latencyMs);
+
+    const parsed = await this.parseJsonSafely(res, 'vision-responses');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const data = parsed.data as {
+      output_text?: string;
+      output?: Array<{ content?: Array<{ text?: string }> }>;
+    };
+    const content = data.output_text || data.output?.flatMap((item) => item.content || [])
+      .map((item) => item.text)
+      .filter((item): item is string => Boolean(item))
+      .join('\n');
+    if (typeof content !== 'string' || !content) {
+      return { ok: false, error: '响应中没有有效的文本内容' };
+    }
+    return { ok: true, kind: 'text', content, latencyMs };
+  }
+
+  /* ---------------- 图片生成（文生图 / 图生图） ---------------- */
+  private async testImageGeneration(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    imagePath?: string,
+    opts?: ImageGenOptions
+  ): Promise<TestModelResult> {
+    // 有参考图 → /images/edits（图生图）；无图 → /images/generations（文生图）
+    if (imagePath) {
+      this.logger.info('AiService', '图片生成：检测到参考图，走图生图 /images/edits', { imagePath });
+      return this.testImageEdit(baseUrl, apiKey, modelId, prompt, imagePath, opts);
+    }
+    this.logger.info('AiService', '图片生成：无参考图，走文生图 /images/generations');
+
+    const body: Record<string, unknown> = {
+      model: modelId,
+      prompt,
+      n: 1,
+      response_format: 'b64_json'
+    };
+    const sizeOpt = this.resolveSize(opts);
+    if (sizeOpt) body.size = sizeOpt;
+    if (opts?.quality) body.quality = opts.quality;
+
+    const startedAt = Date.now();
+    const { res, latencyMs } = await this.safeFetch(`${baseUrl}/images/generations`, {
+      method: 'POST',
+      headers: this.jsonHeaders(apiKey),
+      body: JSON.stringify(body)
+    }, 'gen');
+    if (!res.ok) return this.httpError(res, latencyMs);
+
+    const parsed = await this.parseJsonSafely(res, 'gen');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const data = parsed.data as {
+      data?: Array<{ b64_json?: string; url?: string }>;
+    };
+    const item = data?.data?.[0];
+    if (!item) return { ok: false, error: '响应中没有生成结果' };
+
+    if (item.b64_json) {
+      const buf = Buffer.from(item.b64_json, 'base64');
+      return {
+        ok: true,
+        kind: 'image',
+        content: item.b64_json,
+        mimeType: 'image/png',
+        savedPath: this.saveTestImage(buf, 'image/png'),
+        latencyMs
+      };
+    }
+    if (item.url) {
+      return await this.downloadImage(item.url, latencyMs);
+    }
+    return { ok: false, error: '响应中未包含图片（b64_json 或 url）' };
+  }
+
+  /* ---------------- 图生图（multipart /images/edits） ---------------- */
+  private async testImageEdit(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    imagePath?: string,
+    opts?: ImageGenOptions
+  ): Promise<TestModelResult> {
+    if (!imagePath) return { ok: false, error: '图生图需要上传一张参考图' };
+    if (!fs.existsSync(imagePath)) {
+      return { ok: false, error: '参考图文件不存在' };
+    }
+    const buffer = fs.readFileSync(imagePath);
+    const ext = imagePath.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+    const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
+    const filename = ext === 'png' ? 'image.png' : 'image.jpg';
+
+    // 诊断日志：明确打印实际读取的参考图路径、字节大小、magic bytes
+    const magic = Array.from(buffer.subarray(0, 4))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join(' ');
+    this.logger.info('AiService', '图生图参考图已读取', {
+      path: imagePath,
+      bytes: buffer.byteLength,
+      magicBytes: magic,
+      mime
+    });
+
+    const form = new FormData();
+    form.append('model', modelId);
+    form.append('prompt', prompt);
+    form.append('image', new Blob([buffer], { type: mime }), filename);
+    const sizeOpt = this.resolveSize(opts);
+    if (sizeOpt) form.append('size', sizeOpt);
+    if (opts?.quality) form.append('quality', opts.quality);
+
+    const startedAt = Date.now();
+    const { res, latencyMs } = await this.safeFetch(`${baseUrl}/images/edits`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form
+    }, 'edit');
+    if (!res.ok) return this.httpError(res, latencyMs);
+
+    const parsed = await this.parseJsonSafely(res, 'edit');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const data = parsed.data as {
+      data?: Array<{ b64_json?: string; url?: string }>;
+    };
+    const item = data?.data?.[0];
+    if (!item) return { ok: false, error: '响应中没有生成结果' };
+
+    if (item.b64_json) {
+      const buf = Buffer.from(item.b64_json, 'base64');
+      return {
+        ok: true,
+        kind: 'image',
+        content: item.b64_json,
+        mimeType: 'image/png',
+        savedPath: this.saveTestImage(buf, 'image/png'),
+        latencyMs
+      };
+    }
+    if (item.url) {
+      return await this.downloadImage(item.url, latencyMs);
+    }
+    return { ok: false, error: '响应中未包含图片（b64_json 或 url）' };
+  }
+
+  /** 由分辨率档位 + 比例计算 size；任一缺失返回 null（不传该字段） */
+  private resolveSize(opts?: ImageGenOptions): string | null {
+    if (!opts?.resolution || !opts?.aspectRatio) return null;
+    return computeSize(opts.resolution, opts.aspectRatio);
+  }
+
+  /* ---------------- 工具方法 ---------------- */
+  private jsonHeaders(apiKey: string): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    };
+  }
+
+  /**
+   * 规范化 baseUrl：
+   * - 去掉首尾空白与结尾斜杠
+   * - 若未包含 OpenAI 风格的版本段（/v1、/v2 …），自动补 /v1
+   *   例：https://api.example.com → https://api.example.com/v1
+   *       https://api.openai.com/v1  → 保持不变
+   */
+  private normalizeBaseUrl(raw: string): string {
+    let url = raw.trim().replace(/\/+$/, '');
+    if (!url) return url;
+    if (!/\/v\d+(\/|$)/i.test(url)) {
+      url = `${url}/v1`;
+    }
+    return url;
+  }
+
+  /**
+   * 安全解析 JSON 响应。当 Provider 返回 HTML（如网关首页、错误页）时，
+   * res.json() 会抛出 SyntaxError，这里统一捕获并转为友好的错误信息。
+   */
+  private async parseJsonSafely(res: Response, tag: string): Promise<{ ok: true; data: any } | { ok: false; error: string }> {
+    const text = await res.text().catch(() => '');
+    if (!text) return { ok: false, error: '响应体为空' };
+    try {
+      return { ok: true, data: JSON.parse(text) };
+    } catch {
+      // 很可能是 HTML（网关首页 / 错误页），给出可读片段
+      const preview = text.replace(/\s+/g, ' ').slice(0, 200);
+      return {
+        ok: false,
+        error: `响应不是合法 JSON（可能是 BaseUrl 错误或网关拦截）。预览：${preview}`
+      };
+    }
+  }
+
+  private async safeFetch(
+    url: string,
+    init: RequestInit,
+    tag = 'TEST'
+  ): Promise<{ res: Response; latencyMs: number }> {
+    // 请求日志：方法、URL、headers（脱敏）、body 摘要
+    const method = init.method || 'GET';
+    const safeHeaders: Record<string, string> = {};
+    const rawHeaders = (init.headers as Record<string, string>) || {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (/authorization/i.test(k)) {
+        const val = String(v);
+        // "Bearer sk-xxxx..." → "Bearer sk-x...xxxx"
+        const token = val.replace(/^Bearer\s+/i, '');
+        const masked = token.length > 8 ? `${token.slice(0, 4)}...${token.slice(-4)}` : '****';
+        safeHeaders[k] = `Bearer ${masked}`;
+      } else {
+        safeHeaders[k] = v;
+      }
+    }
+
+    let bodySummary = '<none>';
+    if (init.body) {
+      if (typeof init.body === 'string') {
+        // JSON / 文本：原样打印，但截断过长的 base64 图片数据
+        bodySummary = this.truncateBase64(init.body, 600);
+      } else {
+        // FormData / Blob 等：不展开内容，仅标注类型
+        bodySummary = `[${init.body.constructor.name}]`;
+      }
+    }
+
+    this.logger.info(`AiService:${tag}`, `→ ${method} ${url}`, {
+      headers: safeHeaders,
+      body: bodySummary
+    });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90_000);
+    const startedAt = Date.now();
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      const latencyMs = Date.now() - startedAt;
+
+      // 响应日志：状态码、耗时、响应体摘要（消费前克隆一份）
+      const clone = res.clone();
+      let respSummary = '';
+      try {
+        const text = await clone.text();
+        respSummary = this.truncateBase64(text, 600);
+      } catch {
+        respSummary = '<无法读取响应体>';
+      }
+      const logLevel = res.ok ? 'info' : 'warn';
+      this.logger.log(
+        logLevel,
+        `AiService:${tag}`,
+        `← ${res.status} ${res.statusText} · ${latencyMs}ms`,
+        { body: respSummary }
+      );
+
+      return { res, latencyMs };
+    } catch (err) {
+      const latencyMs = Date.now() - startedAt;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`AiService:${tag}`, `✗ 请求失败 · ${latencyMs}ms · ${msg}`);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** 截断超长 base64 串（避免日志被图片数据刷屏） */
+  private truncateBase64(text: string, max = 600): string {
+    // 匹配长度超过 max 的连续 base64 段，替换为长度提示
+    const replaced = text.replace(/[A-Za-z0-9+/]{64,}={0,2}/g, (m) => {
+      if (m.length <= max) return m;
+      return `<base64 ${m.length} chars>`;
+    });
+    if (replaced.length <= 800) return replaced;
+    return `${replaced.slice(0, 800)}…<truncated ${replaced.length - 800} chars>`;
+  }
+
+  private async httpError(res: Response, latencyMs: number): Promise<TestModelResult> {
+    const raw = await res.text().catch(() => '');
+
+    // 优先解析 OpenAI 风格错误体：{ "error": { "message": "..." } }
+    let message = '';
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: { message?: string; code?: string } };
+        const err = parsed?.error;
+        if (err && typeof err.message === 'string' && err.message.trim()) {
+          message = err.message.trim();
+        }
+      } catch {
+        // 非 JSON：截取极短摘要（避免把 HTML / 长文本直接抛给用户）
+        const preview = raw.replace(/\s+/g, ' ').trim();
+        message = preview ? preview.slice(0, 120) : '';
+      }
+    }
+
+    const reason = message || res.statusText || '请求失败';
+    console.warn(`[AiService] HTTP ${res.status} 错误：${raw.slice(0, 500)}`);
+    return {
+      ok: false,
+      error: reason
+    };
+  }
+
+  private readImageData(
+    imagePath: string
+  ): { ok: true; b64: string; mimeType: string } | { ok: false; error: string } {
+    if (!fs.existsSync(imagePath)) return { ok: false, error: '图片文件不存在' };
+    const buf = fs.readFileSync(imagePath);
+    if (buf.byteLength > 10 * 1024 * 1024) {
+      return { ok: false, error: '图片大小不能超过 10MB' };
+    }
+    const b64 = buf.toString('base64');
+    const ext = imagePath.toLowerCase();
+    const mimeType = ext.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    return { ok: true, b64, mimeType };
+  }
+
+  /** 下载远程图片到 outputs 目录，返回 base64 与落盘路径 */
+  private async downloadImage(url: string, latencyMs: number): Promise<TestModelResult> {
+    const { res: imgRes } = await this.safeFetch(url, { method: 'GET' }, 'download');
+    if (!imgRes.ok) {
+      return { ok: false, error: `下载生成图片失败：HTTP ${imgRes.status}` };
+    }
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    const b64 = buf.toString('base64');
+    const mime = imgRes.headers.get('content-type') || 'image/png';
+    const savedPath = this.saveTestImage(buf, mime);
+    return {
+      ok: true,
+      kind: 'image',
+      content: b64,
+      mimeType: mime,
+      savedPath,
+      latencyMs
+    };
+  }
+
+  /**
+   * 把测试生成的图片落盘到 ~/.portraitbase/data/outputs/
+   * 文件名统一为 test_<时间戳>.<ext>。落盘失败返回 undefined（不影响结果展示）。
+   */
+  private saveTestImage(buf: Buffer, mimeType: string): string | undefined {
+    try {
+      const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? '.jpg' : '.png';
+      return this.files.saveBuffer(
+        this.files.getPaths().outputsDir,
+        `test_${Date.now()}${ext}`,
+        buf
+      );
+    } catch {
+      return undefined;
+    }
+  }
+}

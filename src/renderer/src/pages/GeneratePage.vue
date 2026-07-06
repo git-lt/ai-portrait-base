@@ -1,0 +1,1386 @@
+<template>
+  <section class="content">
+    <div class="center">
+      <div class="photo-card">
+        <!-- 未上传：显示上传区 -->
+        <UFileUpload
+          v-if="!uploadedPath && !uploadStage"
+          ref="uploadRef"
+          v-model="file"
+          accept="image/jpeg,image/png"
+          label="拖拽或点击上传自拍照片"
+          variant="area"
+          :multiple="false"
+          :file-delete="false"
+          class="upload-box"
+          :ui="{
+            root: 'w-full aspect-[3/4] rounded-3xl overflow-hidden',
+            base: 'h-full w-full flex items-center justify-center !border-dashed !border-[var(--upload-border)] !bg-[image:var(--upload-gradient)] !rounded-3xl',
+            label: '!text-base !font-semibold',
+            leading: '!mb-3'
+          }"
+          @change="onFileChange"
+        >
+          <template #leading>
+            <UIcon name="i-lucide-cloud-upload" class="upload-cloud-icon" />
+          </template>
+          <template #description>
+            <span class="upload-desc">支持 JPG / PNG 格式，大小不超过 10MB</span>
+            <div class="upload-tips">
+              <div class="tips-group">
+                <span class="tips-label pass"><CheckCircleFilledIcon class="badge-icon" />建议</span>
+                <span class="tips-tag pass">正面清晰</span>
+                <span class="tips-tag pass">光线均匀</span>
+                <span class="tips-tag pass">五官无遮挡</span>
+              </div>
+              <div class="tips-group">
+                <span class="tips-label warn"><TipsIcon class="badge-icon" />避免</span>
+                <span class="tips-tag warn">遮挡面部</span>
+                <span class="tips-tag warn">多人/宠物</span>
+                <span class="tips-tag warn">侧脸/仰拍</span>
+              </div>
+            </div>
+          </template>
+        </UFileUpload>
+
+        <!-- 压缩/上传中 -->
+        <div v-else-if="uploadStage" class="photo-frame">
+          <span class="spinner" />
+          <span class="progress-text">{{ stageText }}</span>
+        </div>
+
+        <!-- AI 预处理中：原图上叠加 loading，原图不消失 -->
+        <div v-else-if="prefetchState === 'running' && originalDataUrl" class="photo-overlay">
+          <img :src="originalDataUrl" class="photo-preview" alt="上传照片" />
+          <div class="photo-loading-mask">
+            <span class="spinner" />
+            <span class="progress-text">AI 预处理中，清晰化与构图优化…</span>
+          </div>
+        </div>
+
+        <!-- 预处理成功：前后对比组件 -->
+        <BeforeAfterSlider
+          v-else-if="prefetchState === 'succeeded' && originalDataUrl && enhancedDataUrl"
+          :before="originalDataUrl"
+          :after="enhancedDataUrl"
+        />
+
+        <!-- 预处理失败：原图上叠加错误信息与重试按钮 -->
+        <div v-else-if="prefetchState === 'failed' && originalDataUrl" class="photo-overlay">
+          <img :src="originalDataUrl" class="photo-preview" alt="上传照片" />
+          <div class="photo-error-mask">
+            <TipsIcon class="badge-icon" />
+            <span class="error-text">{{ prefetchError || 'AI 预处理失败' }}</span>
+            <button class="retry-btn" @click="retryPrefetch">重试</button>
+          </div>
+        </div>
+
+        <!-- 预处理失败且无原图：错误卡片 -->
+        <div v-else-if="prefetchState === 'failed'" class="photo-frame error-frame">
+          <TipsIcon class="badge-icon" />
+          <span class="error-text">{{ prefetchError || 'AI 预处理失败' }}</span>
+          <button class="retry-btn" @click="retryPrefetch">重试</button>
+        </div>
+
+        <!-- 预处理失败/未发起：仅展示压缩原图 -->
+        <img
+          v-else-if="originalDataUrl"
+          :src="originalDataUrl"
+          class="photo-preview"
+          alt="上传照片"
+        />
+
+        <!-- 替换图片：上传成功后显示在底部 -->
+        <button
+          v-if="uploadedPath && !uploadStage"
+          class="replace-btn"
+          @click="triggerReplace"
+        >
+          <RefreshIcon class="replace-icon" />
+          <span>替换图片</span>
+        </button>
+
+        <!-- 隐藏的原生文件选择器：已上传后用于「替换图片」 -->
+        <input
+          v-if="uploadedPath && !uploadStage"
+          ref="replaceInputRef"
+          type="file"
+          accept="image/jpeg,image/png"
+          class="hidden-upload"
+          @change="onReplaceInput"
+        />
+
+        <!-- 行内错误（持续显示直到下次重新选择） -->
+        <div v-if="uploadError" class="error-row">
+          <TipsIcon class="badge-icon" />
+          <span class="error-text">{{ uploadError }}</span>
+        </div>
+      </div>
+
+      <!-- 生成结果区：横向滚动列表，位于上传区下方 -->
+      <div class="result-section">
+        <div class="result-header">
+          <span class="result-title">生成结果</span>
+          <div class="result-header-right">
+            <span v-if="taskState === 'running'" class="result-status">
+              <span class="spinner" /> 正在生成…
+            </span>
+            <span v-else-if="results.length" class="result-count">共 {{ results.length }} 张</span>
+            <button
+              v-if="results.length"
+              class="reveal-btn"
+              @click="revealLast"
+            >
+              <DownloadIcon class="replace-icon" />
+              <span>在文件夹中显示</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="result-list">
+          <!-- 生成中占位卡片 -->
+          <div v-if="taskState === 'running'" class="result-item result-loading">
+            <span class="spinner" />
+            <span>生成中…</span>
+          </div>
+
+          <!-- 失败卡片 -->
+          <div v-else-if="taskState === 'failed'" class="result-item result-error">
+            <TipsIcon class="badge-icon" />
+            <span class="error-text">{{ generateError || '生成失败' }}</span>
+          </div>
+
+          <!-- 空态 -->
+          <div v-if="!results.length && taskState === 'idle'" class="result-empty">
+            上传照片并点击「生成证件照」后，结果会显示在这里
+          </div>
+
+          <!-- 已完成的结果卡片 -->
+          <div v-for="item in results" :key="item.path" class="result-item" :class="{ 'is-base': item.path === basePhotoPath }">
+            <img :src="item.dataUrl" class="result-image" alt="生成结果" />
+            <!-- 已设为底片：右上角徽标 -->
+            <span v-if="item.path === basePhotoPath" class="base-badge">底片</span>
+            <!-- 底部渐变遮罩 + 设为底片操作 -->
+            <div class="result-overlay">
+              <button
+                class="base-btn"
+                :class="{ active: item.path === basePhotoPath }"
+                @click="toggleBase(item.path)"
+              >
+                <StarIcon class="badge-icon" />
+                <span>{{ item.path === basePhotoPath ? '已设为底片' : '设为底片' }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="right-panel">
+      <section class="group">
+        <div class="group-title">证件照规格</div>
+        <div class="spec-grid">
+          <button
+            v-for="item in sizeOptions"
+            :key="item.key"
+            class="spec-card"
+            :class="{ active: sizePreset === item.key }"
+            @click="sizePreset = item.key"
+          >
+            <div class="spec-name">{{ item.label }}</div>
+            <div class="spec-size">{{ item.meta }}</div>
+          </button>
+        </div>
+      </section>
+
+      <section class="group">
+        <div class="group-title">背景颜色</div>
+        <div class="color-row">
+          <button
+            v-for="color in backgroundColors"
+            :key="color.key"
+            class="color-card"
+            :class="{ active: backgroundColor === color.key }"
+            @click="backgroundColor = color.key"
+          >
+            <span class="swatch" :style="{ background: color.dot }"></span>
+            <span class="color-name">{{ color.label }}</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="group">
+        <div class="group-title">着装选择</div>
+        <div class="outfit-row">
+          <button
+            v-for="item in outfitOptions"
+            :key="item.key"
+            class="outfit-card"
+            :class="{ active: outfitKey === item.key }"
+            @click="selectOutfit(item.key)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+        <input
+          v-if="outfitKey === 'custom'"
+          v-model="customOutfit"
+          class="outfit-input"
+          placeholder="请输入自定义着装描述，如「浅蓝色连衣裙」"
+        />
+      </section>
+
+      <section class="group">
+        <div class="group-title">提示词</div>
+        <textarea
+          v-model="prompt"
+          class="prompt-input"
+          rows="8"
+          placeholder="描述你想要的证件照效果，可手动修改"
+        ></textarea>
+      </section>
+
+      <button class="generate-btn" :disabled="!canGenerate || taskState === 'running'" @click="runTask">
+        <UIcon name="i-lucide-wand-sparkles" class="spark" />
+        <span>{{ taskState === 'running' ? '生成中…' : '生成证件照' }}</span>
+      </button>
+
+      <div class="foot-note">AI 自动识别人脸 · 智能抠图换底</div>
+    </aside>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  CheckCircleFilledIcon,
+  DownloadIcon,
+  RefreshIcon,
+  StarIcon,
+  TipsIcon
+} from 'tdesign-icons-vue-next';
+import { compressImage, validateImage } from '../utils/imageCompress';
+import BeforeAfterSlider from '../components/BeforeAfterSlider.vue';
+
+// 证件照默认提示词模板，{{...}} 为占位符，由表单选择填充
+const DEFAULT_PROMPT = [
+  '参考照片，使用人物真实面部作为身份来源，必须保留人物真实脸型、肤色、五官、眼睛、鼻子、嘴唇、发型、头型和自然气质，不要改变人物身份，不要美颜过度，不要变成另一个人。',
+  '将照片优化为干净、专业、真实的中国证件照风格：',
+  '人物正面朝向镜头，双眼直视前方，表情自然中性，嘴巴自然闭合，头部端正，不歪头，不低头，不仰头。',
+  '画面为正面免冠半身证件照，露出完整头部、脖子和上肩位置，五官清晰，皮肤质感自然，光线均匀柔和，无明显阴影，无夸张修图。',
+  '背景必须纯净、平整、无纹理、无杂物。背景颜色：{{用户选择的颜色}}。',
+  '尺寸：{{用户选择尺寸}}，着装：{{用户选择的着装}}。'
+].join('');
+
+// 背景色键 → 自然语言描述
+const BACKGROUND_DESC: Record<string, string> = {
+  white: '纯白色 (#FFFFFF)',
+  blue: '标准证件照蓝色 (#2F6FFF)',
+  red: '标准证件照红色 (#FF4D3D)'
+};
+
+// 尺寸键 → 物理尺寸说明
+const SIZE_DESC: Record<string, string> = {
+  一寸: '一寸 (25×35mm)',
+  二寸: '二寸 (35×49mm)'
+};
+
+const sizeOptions = [
+  { key: '一寸', label: '一寸', meta: '25×35mm' },
+  { key: '二寸', label: '二寸', meta: '35×49mm' }
+] as const;
+
+const backgroundColors = [
+  { key: 'white', label: '白色', dot: '#ffffff' },
+  { key: 'blue', label: '蓝色', dot: '#2f6fff' },
+  { key: 'red', label: '红色', dot: '#ff4d3d' }
+] as const;
+
+// 着装预设：原着装 / 正装 / 学生校服 / 白衬衫 / 自定义
+const outfitOptions = [
+  { key: 'formal', label: '正式西装' },
+  { key: 'casual', label: '休闲西装' },
+  { key: 'uniform', label: '学生校服' },
+  { key: 'shirt', label: '白衬衫' },
+  { key: 'original', label: '原着装' },
+  { key: 'custom', label: '自定义' }
+] as const;
+type OutfitKey = (typeof outfitOptions)[number]['key'];
+const outfitKey = ref<OutfitKey>('formal');
+const customOutfit = ref('');
+
+function selectOutfit(key: OutfitKey) {
+  outfitKey.value = key;
+}
+
+// 当前生效的着装描述（自定义时取输入值）
+const outfitText = computed(() => {
+  switch (outfitKey.value) {
+    case 'formal': return '深色正式西装搭配领带';
+    case 'casual': return '休闲西装';
+    case 'uniform': return '学生校服';
+    case 'shirt': return '白色衬衫';
+    case 'original': return '保持原有着装';
+    case 'custom': return customOutfit.value.trim();
+    default: return '';
+  }
+});
+
+const file = ref<File | null>(null);
+const uploadRef = ref<{ inputRef: HTMLInputElement | null } | null>(null);
+const replaceInputRef = ref<HTMLInputElement | null>(null);
+const sizePreset = ref<'一寸' | '二寸'>('一寸');
+const backgroundColor = ref<'white' | 'blue' | 'red'>('white');
+
+// 用当前表单选择生成完整默认提示词（背景/尺寸/着装变量已填充）
+function buildDefaultPrompt(): string {
+  const colorText = BACKGROUND_DESC[backgroundColor.value] || '纯白色 (#FFFFFF)';
+  const sizeText = SIZE_DESC[sizePreset.value] || '一寸 (25×35mm)';
+  const outfitTextValue = outfitText.value || '保持原有着装';
+  return DEFAULT_PROMPT
+    .replace('{{用户选择的颜色}}', colorText)
+    .replace('{{用户选择尺寸}}', sizeText)
+    .replace('{{用户选择的着装}}', outfitTextValue);
+}
+
+// 提示词输入框：初始为完整默认模板；用户可手动编辑，选项变化时自动重生成覆盖
+const prompt = ref(buildDefaultPrompt());
+
+// 背景颜色 / 尺寸 / 着装变化时，重新生成默认提示词覆盖输入框
+watch([backgroundColor, sizePreset, outfitText], () => {
+  prompt.value = buildDefaultPrompt();
+});
+
+// 生成状态：'idle' | 'running' | 'succeeded' | 'failed'
+type TaskState = 'idle' | 'running' | 'succeeded' | 'failed';
+const taskState = ref<TaskState>('idle');
+const taskId = ref<string | null>(null);
+type ResultItem = { path: string; dataUrl: string };
+const results = ref<ResultItem[]>([]);
+// 全局唯一底片路径（持久化在 settings 表，key=basePhotoPath）
+const basePhotoPath = ref<string | null>(null);
+const generateError = ref<string | null>(null);
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+
+// 预处理状态（上传压缩成功后自动发起：清晰化 + 全身转半身 + 3:4）
+type PrefetchState = 'idle' | 'running' | 'succeeded' | 'failed';
+const prefetchState = ref<PrefetchState>('idle');
+const prefetchTaskId = ref<string | null>(null);
+const originalDataUrl = ref<string | null>(null);  // 压缩上传图
+const enhancedDataUrl = ref<string | null>(null);  // AI 预处理结果
+const enhancedPath = ref<string | null>(null);     // AI 预处理产物落盘路径
+const prefetchError = ref<string | null>(null);    // 预处理失败原因
+let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+
+// 上传状态：null | 'compressing' | 'uploading'
+type UploadStage = null | 'compressing' | 'uploading';
+const uploadStage = ref<UploadStage>(null);
+const uploadError = ref<string | null>(null);
+const uploadedPath = ref<string | null>(null);
+
+const stageText = computed(() =>
+  uploadStage.value === 'compressing'
+    ? '正在压缩图片…'
+    : uploadStage.value === 'uploading'
+      ? '正在上传图片…'
+      : ''
+);
+
+const canGenerate = computed(() => Boolean(uploadedPath.value));
+
+// 文件变化：先清理上一次上传的孤立文件，再走 校验 → 压缩 → 落盘 流程
+async function onFileChange() {
+  // 切换图片时清理上一次生成结果与预处理状态
+  stopPolling();
+  stopPrefetchPolling();
+  taskState.value = 'idle';
+  taskId.value = null;
+  results.value = [];
+  generateError.value = null;
+  prefetchState.value = 'idle';
+  prefetchTaskId.value = null;
+  originalDataUrl.value = null;
+  enhancedDataUrl.value = null;
+  enhancedPath.value = null;
+  prefetchError.value = null;
+  uploadError.value = null;
+
+  // 清理上一次上传
+  const previous = uploadedPath.value;
+  uploadedPath.value = null;
+  if (previous) {
+    await window.portraitbase.deleteUpload(previous);
+  }
+
+  const current = file.value;
+  if (!current) return;
+
+  // 1. 校验：大小 + 格式
+  const validate = await validateImage(current);
+  if (!validate.ok) {
+    uploadError.value = validate.error;
+    file.value = null;
+    return;
+  }
+
+  // 2. 压缩：最长边 1000px 的 JPEG，≤ 3MB
+  uploadStage.value = 'compressing';
+  let compressed;
+  try {
+    compressed = await compressImage(current);
+  } catch {
+    uploadStage.value = null;
+    uploadError.value = '图片处理失败，请重试';
+    file.value = null;
+    return;
+  }
+  if (!compressed.ok) {
+    uploadStage.value = null;
+    uploadError.value = compressed.error;
+    file.value = null;
+    return;
+  }
+
+  // 3. 上传到主进程落盘（主进程会二次校验 magic bytes 与大小）
+  uploadStage.value = 'uploading';
+  window.portraitbase.log('info', 'compress', `图片压缩 ${current.name}`, {
+    originalSize: compressed.originalSize,
+    originalWidth: compressed.originalWidth,
+    originalHeight: compressed.originalHeight,
+    size: compressed.size,
+    width: compressed.width,
+    height: compressed.height,
+    quality: compressed.quality,
+    ratio: `${((compressed.size / compressed.originalSize) * 100).toFixed(1)}%`
+  });
+  const result = await window.portraitbase.uploadImage({
+    bytes: compressed.bytes,
+    fileName: current.name,
+    mimeType: 'image/jpeg',
+    width: compressed.width,
+    height: compressed.height
+  });
+  uploadStage.value = null;
+
+  if (!result.ok) {
+    uploadError.value = result.error;
+    file.value = null;
+    return;
+  }
+
+  uploadedPath.value = result.path;
+
+  // 上传成功后自动发起 AI 预处理（清晰化 + 全身转半身 + 3:4），失败静默回退
+  void runPrefetch(result.path);
+}
+
+// 发起 AI 预处理任务并轮询；失败时静默回退到仅展示压缩图
+async function runPrefetch(inputPath: string) {
+  prefetchState.value = 'running';
+  prefetchTaskId.value = null;
+  enhancedDataUrl.value = null;
+  enhancedPath.value = null;
+  prefetchError.value = null;
+
+  // 先读取压缩上传图作为原图（对比组件 before）
+  try {
+    const orig = await window.portraitbase.readFileData(inputPath);
+    originalDataUrl.value = orig.ok ? orig.dataUrl : null;
+  } catch (err) {
+    console.warn('[GeneratePage] 读取原图失败：', err);
+  }
+
+  try {
+    const created = (await window.portraitbase.createTask({
+      category: 'prefetch',
+      templateId: 'prefetch-enhance',
+      inputPath,
+      params: { resolution: '1k', quality: 'medium' }
+    })) as { id?: string; status?: string };
+
+    if (!created?.id) {
+      prefetchState.value = 'failed';
+      prefetchError.value = '预处理任务创建失败';
+      return;
+    }
+    prefetchTaskId.value = created.id;
+    startPrefetchPolling();
+  } catch (err) {
+    console.warn('[GeneratePage] 预处理任务创建失败：', err);
+    prefetchState.value = 'failed';
+    prefetchError.value = err instanceof Error ? err.message : '预处理任务创建失败';
+  }
+}
+
+function startPrefetchPolling() {
+  stopPrefetchPolling();
+  prefetchTimer = setTimeout(pollPrefetchOnce, 1500);
+}
+
+async function pollPrefetchOnce() {
+  const id = prefetchTaskId.value;
+  if (!id) return;
+  try {
+    const tasks = (await window.portraitbase.listTasks()) as Array<{
+      id: string;
+      status: string;
+      outputPath?: string | null;
+      errorMessage?: string | null;
+    }>;
+    const task = tasks.find((t) => t.id === id);
+    if (!task) {
+      if (prefetchState.value === 'running') startPrefetchPolling();
+      return;
+    }
+
+    if (task.status === 'succeeded') {
+      prefetchState.value = 'succeeded';
+      if (task.outputPath) {
+        enhancedPath.value = task.outputPath;
+        const data = await window.portraitbase.readFileData(task.outputPath);
+        enhancedDataUrl.value = data.ok ? data.dataUrl : null;
+      }
+      stopPrefetchPolling();
+      return;
+    }
+    if (task.status === 'failed') {
+      prefetchState.value = 'failed';
+      prefetchError.value = task.errorMessage || 'AI 预处理失败';
+      stopPrefetchPolling();
+      return;
+    }
+    if (prefetchState.value === 'running') startPrefetchPolling();
+  } catch (err) {
+    console.warn('[GeneratePage] 预处理轮询失败：', err);
+    if (prefetchState.value === 'running') startPrefetchPolling();
+  }
+}
+
+function stopPrefetchPolling() {
+  if (prefetchTimer) {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = null;
+  }
+}
+
+// 重试预处理
+function retryPrefetch() {
+  const inputPath = uploadedPath.value;
+  if (!inputPath) return;
+  void runPrefetch(inputPath);
+}
+
+// 触发文件选择对话框替换当前图片
+function triggerReplace() {
+  replaceInputRef.value?.click();
+}
+
+// 「替换图片」原生 input 变化：把所选文件交给现有 onFileChange 流程
+function onReplaceInput(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const picked = input.files?.[0];
+  if (picked) {
+    file.value = picked;
+    void onFileChange();
+  }
+  // 清空以便重复选择同一文件仍能触发 change
+  input.value = '';
+}
+
+// 把字节数格式化为人类可读（B / KB / MB）
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+async function runTask() {
+  // 优先使用预处理增强后的图片，没有再回退到压缩上传图
+  const inputPath = enhancedPath.value || uploadedPath.value;
+  if (!inputPath || taskState.value === 'running') return;
+  console.log('[GeneratePage] 生成输入图：', enhancedPath.value ? '预处理增强图' : '压缩上传图', inputPath);
+
+  // 重置上一次结果（保留已生成的历史列表）
+  stopPolling();
+  taskState.value = 'running';
+  taskId.value = null;
+  generateError.value = null;
+
+  const created = (await window.portraitbase.createTask({
+    category: 'certificate',
+    templateId: 'certificate-base',
+    inputPath,
+    params: {
+      prompt: prompt.value,
+      resolution: '1k',
+      quality: 'medium'
+    }
+  })) as { id?: string; status?: string };
+
+  if (!created?.id) {
+    taskState.value = 'failed';
+    generateError.value = '任务创建失败';
+    return;
+  }
+  taskId.value = created.id;
+  startPolling();
+}
+
+// 轮询任务状态：每 1.5s 拉一次 listTasks，更新状态机
+function startPolling() {
+  stopPolling();
+  const id = taskId.value;
+  if (!id) return;
+  pollTimer = setTimeout(pollOnce, 1500);
+}
+
+async function pollOnce() {
+  const id = taskId.value;
+  if (!id) return;
+  try {
+    const tasks = (await window.portraitbase.listTasks()) as Array<{
+      id: string;
+      status: string;
+      outputPath?: string | null;
+      errorMessage?: string | null;
+    }>;
+    const task = tasks.find((t) => t.id === id);
+    if (!task) return; // 任务还未落库，继续轮询
+
+    if (task.status === 'succeeded') {
+      taskState.value = 'succeeded';
+      if (task.outputPath && !results.value.some((r) => r.path === task.outputPath)) {
+        const data = await window.portraitbase.readFileData(task.outputPath);
+        if (data.ok) {
+          results.value.push({ path: task.outputPath, dataUrl: data.dataUrl });
+        }
+      }
+      stopPolling();
+      return;
+    }
+    if (task.status === 'failed') {
+      taskState.value = 'failed';
+      generateError.value = task.errorMessage || '生成失败';
+      stopPolling();
+      return;
+    }
+    // pending / running → 继续轮询
+    if (taskState.value === 'running') startPolling();
+  } catch (err) {
+    console.error('[GeneratePage] 轮询任务状态失败：', err);
+    if (taskState.value === 'running') startPolling();
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+async function revealLast() {
+  const last = results.value[results.value.length - 1];
+  if (last) await window.portraitbase.revealFile(last.path);
+}
+
+// 进入页面时读取历史已完成的证件照任务，填充到生成结果列表
+async function loadHistoryResults() {
+  try {
+    const tasks = (await window.portraitbase.listTasks()) as Array<{
+      id: string;
+      category: string;
+      status: string;
+      outputPath?: string | null;
+      createdAt?: string;
+    }>;
+    // 仅取已成功的证件照任务，按时间正序（旧 → 新）排列，与生成时 push 顺序一致
+    const done = tasks
+      .filter((t) => t.category === 'certificate' && t.status === 'succeeded' && t.outputPath)
+      .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+
+    for (const t of done) {
+      const data = await window.portraitbase.readFileData(t.outputPath!);
+      if (data.ok && !results.value.some((r) => r.path === t.outputPath)) {
+        results.value.push({ path: t.outputPath!, dataUrl: data.dataUrl });
+      }
+    }
+  } catch (err) {
+    console.warn('[GeneratePage] 读取历史结果失败：', err);
+  }
+}
+
+// 读取当前底片路径（持久化在 settings 表）
+async function loadBasePhoto() {
+  try {
+    const val = await window.portraitbase.getSetting('basePhotoPath');
+    basePhotoPath.value = val && val.trim() ? val.trim() : null;
+  } catch (err) {
+    console.warn('[GeneratePage] 读取底片设置失败：', err);
+  }
+}
+
+// 设为底片 / 取消底片（全局唯一）
+async function toggleBase(path: string) {
+  if (basePhotoPath.value === path) {
+    await window.portraitbase.setSetting({ key: 'basePhotoPath', value: '' });
+    basePhotoPath.value = null;
+  } else {
+    await window.portraitbase.setSetting({ key: 'basePhotoPath', value: path });
+    basePhotoPath.value = path;
+  }
+}
+
+onMounted(() => {
+  void loadHistoryResults();
+  void loadBasePhoto();
+});
+
+onUnmounted(() => {
+  stopPolling();
+  stopPrefetchPolling();
+});
+</script>
+
+<style scoped>
+.content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--panel-w);
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+}
+
+.center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-xl);
+  min-width: 0;
+  padding: var(--content-padding-right);
+  padding-left: var(--content-padding-left);
+  overflow: auto;
+}
+
+.photo-card {
+  width: 100%;
+  max-width: 384px;
+  transition: width 0.25s ease;
+}
+
+.replace-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  margin-top: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.replace-btn:hover {
+  border-color: var(--color-accent-primary);
+  color: var(--color-accent-primary);
+}
+
+.replace-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.prompt-input {
+  width: 100%;
+  min-height: 84px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-input);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  resize: vertical;
+  font-family: inherit;
+  transition: border-color 0.15s ease;
+}
+
+.prompt-input:focus {
+  outline: none;
+  border-color: var(--color-accent-primary);
+  box-shadow: 0 0 0 1px var(--color-accent-border);
+}
+
+.prompt-input::placeholder {
+  color: var(--color-text-placeholder);
+}
+
+/* 生成结果区：横向滚动列表 */
+.result-section {
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.result-title {
+  color: var(--color-text-label);
+  font-size: var(--font-size-sm);
+}
+
+.result-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.reveal-btn:hover {
+  border-color: var(--color-accent-primary);
+  color: var(--color-accent-primary);
+}
+
+.reveal-btn .replace-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.result-status,
+.result-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-hint);
+  font-size: var(--font-size-xs);
+}
+
+.result-list {
+  display: flex;
+  gap: var(--space-md);
+  overflow-x: auto;
+  padding-bottom: 8px;
+  min-height: 120px;
+}
+
+.result-item {
+  position: relative;
+  flex: none;
+  width: 150px;
+}
+
+/* 底部渐变遮罩 + 操作（hover 时显现） */
+.result-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 16px 8px 8px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.7), transparent);
+  display: flex;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.result-item:hover .result-overlay {
+  opacity: 1;
+}
+
+.base-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: var(--font-size-xs);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.base-btn:hover {
+  border-color: var(--color-accent-primary);
+}
+
+.base-btn.active {
+  background: var(--color-accent-primary);
+  border-color: var(--color-accent-primary);
+}
+
+.base-btn .badge-icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* 右上角底片徽标 */
+.base-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-primary);
+  color: #fff;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+.result-image {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-card);
+}
+
+.result-loading,
+.result-error,
+.result-empty {
+  flex: none;
+  width: 150px;
+  aspect-ratio: 3 / 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.result-error {
+  color: var(--color-error);
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+/* 上传引导：建议 / 避免 两组，渲染在上传区 description 插槽内 */
+.upload-tips {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 放大上传区图标（通过 leading 插槽渲染的 UIcon） */
+.upload-cloud-icon {
+  width: 20px;
+  height: 20px;
+  font-size: 20px;
+  color: var(--color-accent-primary);
+}
+
+.tips-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tips-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  flex: none;
+}
+
+.tips-label.pass {
+  color: var(--color-success);
+}
+
+.tips-label.warn {
+  color: var(--color-warning, #f59e0b);
+}
+
+.tips-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-xs);
+  border: 1px solid transparent;
+}
+
+.tips-tag.pass {
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--color-success);
+  border-color: rgba(16, 185, 129, 0.25);
+}
+
+.tips-tag.warn {
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--color-warning, #f59e0b);
+  border-color: rgba(245, 158, 11, 0.25);
+}
+
+.badge-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+/* 占位/加载/预览框：3:4 比例容器，与上传区一致 */
+.photo-frame {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--color-border-default);
+  background: var(--color-bg-card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.photo-preview {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-card);
+}
+
+/* 预处理中：原图保留，上方叠加半透明 loading 遮罩 */
+.photo-overlay {
+  position: relative;
+  width: 100%;
+}
+
+.photo-loading-mask {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-lg);
+  background: rgba(5, 0, 16, 0.55);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #fff;
+  font-size: var(--font-size-sm);
+}
+
+/* 预处理失败：原图保留，上方叠加错误信息与重试按钮 */
+.photo-error-mask {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-lg);
+  background: rgba(5, 0, 16, 0.65);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  text-align: center;
+  color: #fff;
+  font-size: var(--font-size-sm);
+}
+
+.photo-error-mask .error-text {
+  color: #fff;
+  max-width: 90%;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
+.photo-error-mask .badge-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--color-error);
+}
+
+.retry-btn {
+  margin-top: 4px;
+  padding: 6px 18px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-accent-primary);
+  background: var(--color-accent-primary);
+  color: #fff;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.retry-btn:hover {
+  opacity: 0.85;
+}
+
+.error-frame {
+  color: var(--color-error);
+}
+
+.hidden-upload {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--color-border-default);
+  border-top-color: var(--color-accent-primary);
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.error-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--color-error);
+  font-size: var(--font-size-sm);
+}
+
+.spark,
+.download-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.right-panel {
+  height: 100%;
+  padding: var(--panel-padding);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xl);
+  background: var(--color-bg-panel);
+  border-left: 1px solid var(--color-border-subtle);
+}
+
+.group-title {
+  color: var(--color-text-label);
+  font-size: var(--font-size-sm);
+  margin-bottom: 14px;
+}
+
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+
+.spec-card,
+.color-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+  padding: var(--space-md) 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+}
+
+.spec-card.active,
+.color-card.active {
+  border-color: var(--color-accent-primary);
+  box-shadow: 0 0 0 1px var(--color-accent-border), 0 0 18px rgba(147, 51, 234, 0.25);
+}
+
+/* 规格卡片更紧凑 */
+.spec-card {
+  padding: var(--space-sm) 8px;
+  min-height: 38px;
+}
+
+.spec-name {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.spec-size {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--color-text-placeholder);
+}
+
+.color-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+
+.outfit-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+}
+
+.outfit-card {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s ease;
+}
+
+.outfit-card.active {
+  border-color: var(--color-accent-primary);
+  box-shadow: 0 0 0 1px var(--color-accent-border), 0 0 18px rgba(147, 51, 234, 0.25);
+}
+
+.outfit-input {
+  width: 100%;
+  margin-top: var(--space-md);
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-input);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-family: inherit;
+  transition: border-color 0.15s ease;
+}
+
+.outfit-input:focus {
+  outline: none;
+  border-color: var(--color-accent-primary);
+  box-shadow: 0 0 0 1px var(--color-accent-border);
+}
+
+.outfit-input::placeholder {
+  color: var(--color-text-placeholder);
+}
+
+.color-card {
+  height: 48px;
+  flex-direction: row;
+  gap: 10px;
+}
+
+.swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--color-border-input);
+}
+
+.color-name {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.generate-btn {
+  height: 48px;
+  border-radius: var(--radius-lg);
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  margin-top: var(--space-sm);
+  background: var(--color-accent-primary);
+  color: #ffffff;
+  box-shadow: 0 10px 24px var(--color-accent-bg-hover);
+}
+
+.generate-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.foot-note {
+  margin-top: 16px;
+  color: var(--color-text-hint);
+  font-size: var(--font-size-xs);
+}
+
+@media (max-width: 1200px) {
+  .content {
+    grid-template-columns: 1fr;
+  }
+
+  .photo-card,
+  .result-section {
+    max-width: min(720px, 100%);
+  }
+}
+</style>

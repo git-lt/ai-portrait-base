@@ -1,0 +1,76 @@
+# ---------- 依赖 ----------
+node_modules/
+.pnp
+.pnp.js
+
+# ---------- 构建产物 ----------
+dist/
+out/
+build/
+.release/
+*.app
+*.dmg
+*.exe
+*.AppImage
+*.deb
+*.rpm
+*.snap
+
+# ---------- electron-vite ----------
+/.output/
+/.vite/
+
+# ---------- 本地运行时数据 ----------
+# 应用运行时目录位于 ~/.portraitbase/，不在仓库内，此处仅忽略仓库根下的同名占位
+/.portraitbase/
+
+# ---------- 日志 ----------
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ---------- 环境变量 / 密钥 ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---------- 编辑器 / IDE ----------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ---------- 缓存 ----------
+.cache/
+.eslintcache
+.stylelintcache
+.parcel-cache/
+.turbo/
+.rollup.cache/
+
+# ---------- TypeScript ----------
+*.tsbuildinfo
+
+# ---------- 测试 / 覆盖率 ----------
+coverage/
+*.lcov
+.nyc_output/
+
+# ---------- 系统文件 ----------
+.Trashes
+Spotlight-V100
