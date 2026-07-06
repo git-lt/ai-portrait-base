@@ -82,12 +82,12 @@
         </article>
       </div>
 
-      <!-- 图表区 -->
+      <!-- 图表区（VChart） -->
       <div class="chart-grid">
         <article class="chart-card chart-trend">
           <div class="chart-title">近 30 天生成趋势</div>
           <div v-if="stats.daily.length" class="chart-body">
-            <VueUiXy :dataset="trendDataset" :config="trendConfig" />
+            <VChartContainer :spec="trendSpec" />
           </div>
           <div v-else class="chart-empty">近 30 天暂无生成</div>
         </article>
@@ -95,7 +95,7 @@
         <article class="chart-card chart-category">
           <div class="chart-title">生成类目占比</div>
           <div v-if="stats.byCategory.length" class="chart-body">
-            <VueUiDonut :dataset="categoryDataset" :config="donutConfig" />
+            <VChartContainer :spec="categorySpec" />
           </div>
           <div v-else class="chart-empty">暂无类目数据</div>
         </article>
@@ -103,7 +103,7 @@
         <article class="chart-card chart-model">
           <div class="chart-title">模型使用排行</div>
           <div v-if="stats.byModel.length" class="chart-body">
-            <VueUiHorizontalBar :dataset="modelDataset" :config="barConfig" />
+            <VChartContainer :spec="modelSpec" />
           </div>
           <div v-else class="chart-empty">暂无模型数据（任务未关联 modelId）</div>
         </article>
@@ -124,8 +124,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { VueUiXy, VueUiDonut, VueUiHorizontalBar } from 'vue-data-ui';
-import 'vue-data-ui/style.css';
+import VChartContainer from '../components/VChartContainer.vue';
 import type {
   DashboardStats,
   CacheStats
@@ -134,139 +133,201 @@ import type {
 const loading = ref(true);
 const refreshing = ref(false);
 const loadError = ref<string | null>(null);
-const stats = ref<DashboardStats | null>(null);
-const cacheStats = ref<CacheStats | null>(null);
 
-// 设计 token 调色板：基于项目 accent + 语义色（深浅色主题下都会随变量切换）
-const palette = [
-  'var(--color-accent-primary)',
-  'var(--color-accent-light)',
-  'var(--color-success)',
-  'var(--color-warning)',
-  'var(--color-error)',
-  'var(--color-text-tertiary)'
-];
+/** 空值结构：初始即为非空对象，模板里 stats.xxx 永远安全（无需可选链） */
+function emptyStats(): DashboardStats {
+  return {
+    range: 'all',
+    totals: {
+      generated: 0, succeeded: 0, failed: 0, pending: 0,
+      successRate: 0, totalCost: 0, avgDurationSec: null,
+      firstUsedAt: null, lastUsedAt: null
+    },
+    daily: [], byCategory: [], byModel: []
+  };
+}
+
+const stats = ref<DashboardStats>(emptyStats());
+const cacheStats = ref<CacheStats | null>(null);
+let loaded = false;
 
 const hasAnyTask = computed(() => {
-  const t = stats.value?.totals;
-  if (!t) return false;
+  const t = stats.value.totals;
   return t.generated + t.failed + t.pending > 0;
 });
 
-// ---------- 图表数据派生 ----------
-const trendDataset = computed(() => {
+// ---------- VChart spec 派生 ----------
+
+/**
+ * 近 30 天日期骨架（YYYY-MM-DD），用于把后端稀疏的 daily 补全为连续 30 天。
+ * 缺失的日子 count 记 0，保证柱状图每天一根柱子、X 轴 30 个标签齐全。
+ */
+function buildLast30Days(): string[] {
+  const days: string[] = [];
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    // 与后端 substr(createdAt,1,10) 的 ISO 日期前缀格式一致
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    days.push(`${y}-${m}-${day}`);
+  }
+  return days;
+}
+
+/** 把后端稀疏 daily 按 30 天骨架补全（无数据记 0），返回展示用的 {date:MM-DD, count}[] */
+const fullDaily = computed(() => {
   const daily = stats.value?.daily ?? [];
-  // VueUiXy 的 series 是 number[]，X 轴标签在 config.chart.axis.labels.xLabels
-  return [
-    {
-      name: '生成数',
-      type: 'bar' as const,
-      color: 'var(--color-accent-primary)',
-      series: daily.map((d) => d.count)
-    }
-  ];
+  const map = new Map(daily.map((d) => [d.date, d.count]));
+  return buildLast30Days().map((iso) => ({
+    date: iso.slice(5), // MM-DD
+    count: map.get(iso) ?? 0
+  }));
 });
 
-const trendConfig = computed(() => {
-  const daily = stats.value?.daily ?? [];
+/** 近 30 天生成趋势：柱状图，X=日期(MM-DD)，Y=生成数 */
+const trendSpec = computed<Record<string, unknown>>(() => {
   return {
-    useCssZoom: true,
-    style: {
-      fontFamily: 'inherit',
-      chart: {
-        backgroundColor: 'transparent',
-        color: 'var(--color-text-secondary)',
-        padding: { top: 12, right: 12, bottom: 12, left: 28 },
-        axis: {
-          color: 'var(--color-border-default)',
-          labels: {
-            color: 'var(--color-text-hint)',
-            xLabels: daily.map((d) => d.date.slice(5)) // MM-DD
-          },
-          name: { color: 'var(--color-text-hint)' }
-        },
-        title: { text: '', color: 'var(--color-text-primary)' },
-        grid: { stroke: 'var(--color-border-subtle)', showVerticalLines: false },
-        tooltip: {
-          backgroundColor: 'var(--color-bg-card)',
-          color: 'var(--color-text-primary)',
-          borderColor: 'var(--color-border-default)'
-        },
-        legend: { show: false }
+    type: 'bar',
+    data: [
+      {
+        id: 'trend',
+        values: fullDaily.value
       }
-    }
+    ],
+    xField: 'date',
+    yField: 'count',
+    // 柱宽约束：30 根柱子都能容下，少量数据时也不会过宽
+    barMaxWidth: 16,
+    barMinWidth: 4,
+    barGapInGroup: 2,
+    bar: {
+      style: { cornerRadius: [3, 3, 0, 0] }
+    },
+    label: {
+      visible: true,
+      position: 'top',
+      style: { fontSize: 9, stroke: 'transparent', lineWidth: 0 }
+    },
+    axes: [
+      {
+        orient: 'bottom',
+        // 显示全部 30 个日期标签（关闭抽样）
+        sampling: false,
+        label: { visible: true, style: { fontSize: 9, angle: -45, textAlign: 'right' } },
+        domainLine: { visible: true }
+      },
+      {
+        orient: 'left',
+        visible: true,
+        label: { visible: true, style: { fontSize: 10 } },
+        grid: { visible: true, style: { stroke: 'var(--color-border-subtle)', lineDash: [3, 3] } }
+      }
+    ],
+    tooltip: { mark: { content: [{ key: '生成数', value: (d: { count?: number }) => d?.count ?? 0 }] } },
+    padding: { top: 20, right: 12, bottom: 28, left: 8 },
+    autoFit: true
   };
 });
 
-const categoryDataset = computed(() => {
+/** 生成类目占比：环形图 */
+const categorySpec = computed<Record<string, unknown>>(() => {
   const cats = stats.value?.byCategory ?? [];
-  return cats.map((c, i) => ({
-    name: c.category,
-    values: [c.count],
-    color: palette[i % palette.length]
-  }));
+  return {
+    type: 'pie',
+    data: [
+      {
+        id: 'category',
+        values: cats.map((c: { category: string; count: number }) => ({ category: c.category, count: c.count }))
+      }
+    ],
+    valueField: 'count',
+    categoryField: 'category',
+    // 收紧半径，给图例和外标签留空间
+    outerRadius: 0.7,
+    innerRadius: 0.5,
+    label: {
+      visible: true,
+      position: 'outside',
+      style: { fontSize: 11 }
+    },
+    legends: {
+      visible: true,
+      orient: 'right',
+      position: 'middle',
+      itemLabel: { style: { fontSize: 11 } }
+    },
+    tooltip: { mark: { content: [{ key: (d: { category?: string }) => d?.category ?? '', value: (d: { count?: number }) => d?.count ?? 0 }] } },
+    padAngle: 2,
+    pie: { style: { stroke: 'transparent' } },
+    // 中心展示总生成数
+    indicator: {
+      visible: true,
+      title: { visible: true, style: { text: '总计', fontSize: 12, fill: 'var(--color-text-hint)' } },
+      content: {
+        visible: true,
+        style: {
+          text: () => String(cats.reduce((sum, c) => sum + c.count, 0)),
+          fontSize: 22,
+          fontWeight: 'bold',
+          fill: 'var(--color-text-primary)'
+        }
+      }
+    },
+    autoFit: true
+  };
 });
 
-const donutConfig = computed(() => ({
-  useCssZoom: true,
-  style: {
-    fontFamily: 'inherit',
-    chart: {
-      useCustomPalette: true,
-      palette: palette,
-      title: { text: '', color: 'var(--color-text-primary)' },
-      legend: {
-        show: true,
-        position: 'right',
-        fontSize: 12,
-        color: 'var(--color-text-secondary)'
-      },
-      tooltip: {
-        backgroundColor: 'var(--color-bg-card)',
-        color: 'var(--color-text-primary)',
-        borderColor: 'var(--color-border-default)'
-      }
-    }
-  }
-}));
-
-const modelDataset = computed(() => {
+/** 模型使用排行：横向条形图（bar + direction horizontal），X=数值, Y=类目 */
+const modelSpec = computed<Record<string, unknown>>(() => {
   const models = stats.value?.byModel ?? [];
-  return models.map((m, i) => ({
-    name: m.name || m.modelId,
-    value: m.count,
-    color: palette[i % palette.length]
-  }));
-});
-
-const barConfig = computed(() => ({
-  useCssZoom: true,
-  style: {
-    fontFamily: 'inherit',
-    chart: {
-      backgroundColor: 'transparent',
-      color: 'var(--color-text-secondary)',
-      useCustomPalette: true,
-      palette: palette,
-      title: { text: '', color: 'var(--color-text-primary)' },
-      axis: {
-        color: 'var(--color-border-default)',
-        labels: { color: 'var(--color-text-hint)' }
-      },
-      legend: { show: false },
-      tooltip: {
-        backgroundColor: 'var(--color-bg-card)',
-        color: 'var(--color-text-primary)',
-        borderColor: 'var(--color-border-default)'
+  return {
+    type: 'bar',
+    data: [
+      {
+        id: 'model',
+        values: models.map((m: { name: string | null; modelId: string; count: number }) => ({ model: m.name || m.modelId, count: m.count }))
       }
-    }
-  }
-}));
+    ],
+    xField: 'count',
+    yField: 'model',
+    direction: 'horizontal',
+    // 条形高度约束：条目少时不至于过粗，条目多时不粘连
+    barMaxWidth: 20,
+    barMinWidth: 6,
+    bar: { style: { cornerRadius: [0, 4, 4, 0] } },
+    label: {
+      visible: true,
+      position: 'right',
+      style: { fontSize: 11, stroke: 'transparent', lineWidth: 0 }
+    },
+    axes: [
+      {
+        orient: 'left',
+        label: { visible: true, style: { fontSize: 11 } },
+        domainLine: { visible: false },
+        tick: { visible: false }
+      },
+      {
+        orient: 'bottom',
+        visible: true,
+        label: { visible: true, style: { fontSize: 10 } },
+        grid: { visible: true, style: { stroke: 'var(--color-border-subtle)', lineDash: [3, 3] } }
+      }
+    ],
+    tooltip: { mark: { content: [{ key: '使用次数', value: (d: { count?: number }) => d?.count ?? 0 }] } },
+    padding: { top: 12, right: 32, bottom: 8, left: 8 },
+    autoFit: true
+  };
+});
 
 // ---------- 数据加载 ----------
 async function loadStats() {
   if (!loading.value) refreshing.value = true;
-  loading.value = stats.value === null;
+  loading.value = !loaded;
   loadError.value = null;
   try {
     const [s, c] = await Promise.all([
@@ -275,6 +336,7 @@ async function loadStats() {
     ]);
     stats.value = s;
     cacheStats.value = c;
+    loaded = true;
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '加载统计数据失败';
   } finally {
@@ -447,17 +509,11 @@ onMounted(loadStats);
 
 .chart-body {
   width: 100%;
-  height: 280px;
-}
-
-.chart-body :deep(svg) {
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
+  height: 300px;
 }
 
 .chart-empty {
-  height: 280px;
+  height: 300px;
   display: flex;
   align-items: center;
   justify-content: center;

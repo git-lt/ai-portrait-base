@@ -116,18 +116,27 @@ export class StatsService {
         .all(since) as Array<{ d: string; c: number; cost: number }>;
       result.daily = dailyRows.map((row) => ({ date: row.d, count: row.c, cost: row.cost }));
 
-      // 5. 按生成类目分组（仅 succeeded），Top 10
+      // 5. 按类目分组（仅 succeeded），Top 10。
+      // 口径与 list-history 对齐：优先取 templates.category（模板自身分类），
+      // 回退 tasks.category 并映射为中文标签（参考图生成 / 证件照 / 未分类模板）。
       const categoryRows = raw
         .prepare(`
-          SELECT category, COUNT(*) AS c
-          FROM tasks
-          WHERE status = 'succeeded'
-          GROUP BY category
+          SELECT t.category AS taskCategory, tpl.category AS templateCategory, COUNT(*) AS c
+          FROM tasks t
+          LEFT JOIN templates tpl ON tpl.id = t.templateId
+          WHERE t.status = 'succeeded'
+          GROUP BY COALESCE(NULLIF(tpl.category, ''), t.category)
           ORDER BY c DESC
           LIMIT 10
         `)
-        .all() as Array<{ category: string; c: number }>;
-      result.byCategory = categoryRows.map((row) => ({ category: row.category || '未分类', count: row.c }));
+        .all() as Array<{ taskCategory: string; templateCategory: string | null; c: number }>;
+      result.byCategory = categoryRows.map((row) => {
+        let display = row.templateCategory || row.taskCategory || '未分类';
+        if (row.taskCategory === 'workshop-reference') display = '参考图生成';
+        else if (row.taskCategory === 'certificate' && !row.templateCategory) display = '证件照';
+        else if (row.taskCategory === 'workshop-template' && !row.templateCategory) display = '未分类模板';
+        return { category: display, count: row.c };
+      });
 
       // 6. 按模型分组（JOIN model_configs），含失败数
       const modelRows = raw

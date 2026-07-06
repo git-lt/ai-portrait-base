@@ -100,7 +100,7 @@ type GetLogsResult = { entries: LogEntry[]; serverTime: number };
 
 /** 缓存目录统计（uploads / outputs） */
 type CacheDirStats = { size: number; files: number; dir: string };
-type CacheStats = {
+export type CacheStats = {
   uploads: CacheDirStats;
   outputs: CacheDirStats;
   totalSize: number;
@@ -108,7 +108,7 @@ type CacheStats = {
 };
 
 /** 仪表盘统计（与 src/main/services/stats.ts 的 DashboardStats 一一对应） */
-type DashboardStats = {
+export type DashboardStats = {
   range: string;
   totals: {
     generated: number;

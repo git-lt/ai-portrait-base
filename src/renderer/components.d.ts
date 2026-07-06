@@ -29,6 +29,7 @@ declare module 'vue' {
     USwitch: typeof import('./../../node_modules/@nuxt/ui/dist/runtime/components/Switch.vue')['default']
     UTabs: typeof import('./../../node_modules/@nuxt/ui/dist/runtime/components/Tabs.vue')['default']
     UTextarea: typeof import('./../../node_modules/@nuxt/ui/dist/runtime/components/Textarea.vue')['default']
+    VChartContainer: typeof import('./src/components/VChartContainer.vue')['default']
     WorkshopGenerateForm: typeof import('./src/components/WorkshopGenerateForm.vue')['default']
   }
 }
