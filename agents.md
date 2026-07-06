@@ -41,7 +41,9 @@ ai-portrait-base/
 │   │       ├── database.ts   # better-sqlite3 封装 + 建表 bootstrap
 │   │       ├── files.ts      # 文件落盘（uploads/outputs/templates）
 │   │       ├── tasks.ts      # 任务创建与异步执行编排
-│   │       └── ai.ts         # AI 生成调用（当前为桩实现 stub）
+│   │       ├── ai.ts         # AI 生成调用（OpenAI 兼容协议：图生图 / 文生图 / 视觉检测）
+│   │       ├── stats.ts      # 仪表盘统计聚合
+│   │       └── logger.ts     # 日志服务
 │   ├── preload/
 │   │   └── index.ts          # contextBridge 暴露 window.portraitbase API
 │   └── renderer/
@@ -102,14 +104,14 @@ ai-portrait-base/
 > 新增前端可调用能力时，必须三处同步：`src/main/ipc.ts`（handler）+ `src/preload/index.ts`（桥接）+ `src/renderer/src/types/window.d.ts`（类型）。
 
 ### 4.3 数据库表（`src/main/services/database.ts`）
-`settings`、`providers`、`models`、`templates`、`tasks`、`assets`、`history`。
+`settings`、`providers`、`models`、`templates`、`tasks`、`assets`、`history`、`model_configs`。
 - 应用启动时自动 `CREATE TABLE IF NOT EXISTS`（bootstrap）。
 - 复杂字段（如 `params`、`sampleImages`）以 JSON 字符串存入，读取后需 `JSON.parse`。
 - 时间戳统一使用 ISO 字符串（`new Date().toISOString()`）。
 
 ### 4.4 任务执行模型
 - `TaskService.createTask`：先以 `pending` 落库，再用 `queueMicrotask` 异步推进 `pending → running → succeeded | failed`。
-- 当前 `AiService.generate` 是**桩实现**（返回空 Buffer），真实 AI 对接尚未完成；改造时注意保持 `tasks.ts` 中的状态机与产物落盘逻辑稳定。
+- `AiService.generate` **已对接真实 AI**（OpenAI 兼容协议）：以 `inputPath` 为参考图走 multipart `/images/edits`（图生图），返回真实图片字节；预处理任务（`category=prefetch`）走独立增强提示词。模型配置从 `model_configs` 表读取（按 `category=image-generation` 的默认模型）。改造时注意保持 `tasks.ts` 中的状态机与产物落盘逻辑稳定。
 
 ### 4.5 运行时目录（`~/.portraitbase/`）
 ```
@@ -130,9 +132,10 @@ ai-portrait-base/
 |---|---|---|
 | `/generate` | GeneratePage | 证件照生成（上传 → 参数 → 生成） |
 | `/templates` | TemplatePage | 模板管理 |
-| `/workshop` | ConfigPage | 创意工坊（当前为占位页） |
+| `/workshop` | ConfigPage | 创意工坊 |
 | `/history` | HistoryPage | 生成历史 |
-| `/settings` | SettingsPage | 设置（Provider / 模型配置） |
+| `/dashboard` | DashboardPage | 使用统计（KPI / 趋势 / 类目 / 模型） |
+| `/settings` | SettingsPage | 设置（模型配置 / 目录 / 日志） |
 
 - 外壳由 `WorkspaceLayout.vue` 提供：`USidebar`（深紫 `#10051B`）+ 顶栏 + `<router-view />`，背景 `#050010`。
 - 主题切换通过 `@vueuse/core` 的 `useColorMode`。
@@ -170,11 +173,12 @@ npm run typecheck  # tsc --noEmit 类型检查（提交前建议跑）
 
 ## 8. 当前已知 TODO / 改造点
 
-1. `AiService.generate` 为桩实现，需对接真实 AI Provider（Provider/Model 配置已建表，路由层尚未落地）。
-2. `ConfigPage.vue`（创意工坊）为占位页，待实现 Provider / 模型 / 预设管理 UI。
+1. ~~`AiService.generate` 为桩实现~~ **已完成**：对接 OpenAI 兼容协议（图生图 / 文生图 / 视觉检测）。后续可扩展 adapter 层接入非兼容 Provider。
+2. ~~`ConfigPage.vue`（创意工坊）为占位页~~ **已实现**：创意工坊 / 模板管理 / 模型配置 / 使用统计 / 日志 均已落地。
 3. 设计 token 已对齐 Figma（见根目录 `design.md`），但 Figma 中 Light 模式、语义色、阴影、动效尚未定义，待补全。
-4. 任务状态目前依赖前端轮询（产品文档要求），但渲染层轮询逻辑尚未完整实现。
+4. 任务状态依赖前端轮询（产品文档要求），渲染层已有轮询逻辑，可考虑改为长连接推送以降低延迟。
 5. 缺少自动化测试、CI 与打包（electron-builder 等）配置。
+6. 模型层分层路由（基础层 / 高质量层 / 兜底层 fallback）尚未在生成链路中真正生效，当前仅按 `category` 取默认模型。
 
 ## 9. Agent 工作守则
 

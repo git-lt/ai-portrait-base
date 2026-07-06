@@ -9,7 +9,7 @@
 [![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-[![Status](https://img.shields.io/badge/status-MVP%200.1.0-orange)](#)
+[![Status](https://img.shields.io/badge/status-MVP%200.1.0%20%E5%B7%B2%E5%AF%B9%E6%8E%A5%20AI-brightgreen)](#)
 
 <img src="./resources/app-logo.png" alt="PortraitBase" width="160" />
 
@@ -23,17 +23,20 @@
 
 第一版聚焦「生成一张合格的证件照底片」：不做复杂图片编辑器，不做手动抠图、美颜、补光，而是通过 AI 提示词控制背景与尺寸，保持人物身份一致。
 
-> ⚠️ 本项目处于 **MVP 阶段（v0.1.0）**，AI 生成能力目前为桩实现，正在对接真实 Provider。
+> ✅ 本项目已完成 **MVP v0.1.0**，已对接真实 AI Provider（OpenAI 兼容协议），主流程可用。
 
 ## ✨ 核心特性
 
-- 🖼️ **一键生成证件照底片** —— 上传 → 质量检测 → 参数选择 → AI 生成 → 下载，全流程本地完成。
-- 🎨 **参数化生成** —— 支持尺寸（一寸 / 二寸）、背景色（白 / 蓝 / 红）等基础参数。
-- 🧩 **多 Provider 配置中心** —— 支持多 Provider、多 `baseUrl`、多 `apiKey` 配置，按 OpenAI 兼容协议优先设计。
-- 🔀 **模型分层路由** —— 基础层 / 高质量层 / 兜底层，自动 fallback。
+- 🖼️ **一键生成证件照底片** —— 上传 → 参数选择 → AI 生成 → 下载，全流程本地完成。
+- 🤖 **已对接真实 AI** —— 通过 OpenAI 兼容协议（`/images/edits` 图生图、`/images/generations` 文生图、`/chat/completions` 视觉检测），支持分辨率档位（1k/2k/4k）、宽高比、多图参考。
+- 🎨 **参数化生成** —— 尺寸预设、背景色、清晰度档位、分辨率、宽高比等参数。
+- 📑 **模板管理** —— 内置证件照 / 创意照模板，支持自定义模板、类目分组、封面图。
+- 🧩 **多模型配置中心** —— 多模型 / 多 `baseUrl` / 多 `apiKey` 配置，按类目（图片生成 / 图片识别）设默认模型，内置连通性测试。
+- 📊 **使用统计** —— KPI 卡片、近 30 天趋势、类目占比、模型排行、缓存占用（基于 [VChart](https://visactor.io/vchart)）。
 - 💾 **本地优先** —— SQLite（WAL 模式）存储元数据，原图与生成结果全部落盘在用户目录，**不依赖云端存储**。
 - 📜 **本地任务队列** —— `pending → running → succeeded | failed` 状态机，前端轮询。
-- 🎯 **高密度工作台 UI** —— 对齐 Figma 设计 Token，深色紫调，Inter 字体，base 13px。
+- 📝 **本地日志** —— 主进程日志落盘 + 前端查看面板，便于排查。
+- 🎯 **高密度工作台 UI** —— 对齐设计 Token，深紫主题，Inter 字体，base 13px。
 - 🔒 **安全沙箱** —— `contextIsolation: true` + `nodeIntegration: false`，渲染进程不直接访问文件系统。
 
 ## 🛠️ 技术栈
@@ -47,6 +50,7 @@
 | UI 组件库 | [@nuxt/ui 4](https://ui.nuxt.com/) + [TDesign Icons](https://github.com/Tencent/tdesign-icons) |
 | 样式 | [Tailwind CSS 4](https://tailwindcss.com/) + 自定义 CSS |
 | 本地存储 | [better-sqlite3](https://github.com/WiseLibs/better-sqlite3)（SQLite，WAL 模式） |
+| 图表 | [@visactor/vchart](https://visactor.io/vchart)（使用统计面板） |
 | 工具 | [@vueuse/core](https://vueuse.org/) |
 
 ## 📦 环境要求
@@ -111,7 +115,8 @@ ai-portrait-base/
 │   │       ├── database.ts        # better-sqlite3 封装 + 建表 bootstrap
 │   │       ├── files.ts           # 文件落盘（uploads/outputs/templates）
 │   │       ├── tasks.ts           # 任务创建与异步执行编排
-│   │       ├── ai.ts              # AI 生成调用（当前为桩实现 stub）
+│   │       ├── ai.ts              # AI 生成调用（OpenAI 兼容协议：图生图/文生图/视觉检测）
+│   │       ├── stats.ts           # 仪表盘统计聚合（KPI/趋势/类目/模型）
 │   │       └── logger.ts          # 日志服务
 │   ├── preload/
 │   │   └── index.ts               # contextBridge 暴露 window.portraitbase API
@@ -119,9 +124,9 @@ ai-portrait-base/
 │       └── src/
 │           ├── main.ts            # Vue 应用装配（Pinia + Router + Nuxt UI）
 │           ├── App.vue
-│           ├── router.ts          # 五个主页面路由
+│           ├── router.ts          # 六个主页面路由
 │           ├── layouts/WorkspaceLayout.vue   # 侧边栏 + 顶栏外壳
-│           ├── pages/             # GeneratePage / TemplatePage / ConfigPage / HistoryPage / SettingsPage
+│           ├── pages/             # Generate / Template / Workshop / History / Dashboard / Settings
 │           ├── components/        # 复用组件
 │           ├── styles/main.css    # 设计 Token（CSS variables）
 │           └── types/window.d.ts  # window.portraitbase 类型声明
@@ -150,14 +155,14 @@ ai-portrait-base/
 - **Preload**：仅做桥接，把 `ipcRenderer.invoke` 包装为 `window.portraitbase.*`，不包含业务逻辑。
 - **渲染进程**：纯 UI，通过 `window.portraitbase` 与主进程通信，不直接访问 Node / 文件系统。
 
-数据库表：`settings`、`providers`、`models`、`templates`、`tasks`、`assets`、`history`（应用启动时自动 `CREATE TABLE IF NOT EXISTS`）。
+数据库表：`settings`、`providers`、`models`、`templates`、`tasks`、`assets`、`history`、`model_configs`（应用启动时自动 `CREATE TABLE IF NOT EXISTS`）。
 
 > 📖 更详细的架构、数据模型、IPC 通道与编码约定，请阅读 [AGENTS.md](./AGENTS.md)。
 
 ## 🗺️ 路线图
 
 - [x] V0.1 产品原型 —— 页面原型、用户主流程、Provider 接口抽象
-- [ ] V0.2 MVP 开发 —— 对接真实 AI Provider，打通上传 → 检测 → 生成 → 下载
+- [x] V0.2 MVP 开发 —— 对接真实 AI Provider（OpenAI 兼容协议），打通上传 → 生成 → 下载；模板管理、模型配置、使用统计、本地日志
 - [ ] V0.3 风格扩展 —— 更多背景模板、尺寸模板
 - [ ] V0.4 后续扩展 —— 其它人像派生能力、长期作品库
 
@@ -189,17 +194,20 @@ Copyright © 2026 [git-lt](https://github.com/git-lt)
 
 The first release focuses on **producing a qualified ID-photo base** — no complex image editor, no manual cutout / retouch / relighting. Instead, background and dimensions are controlled via AI prompts while preserving the subject's identity.
 
-> ⚠️ This project is in the **MVP stage (v0.1.0)**; the AI generation layer is currently a stub while real providers are being integrated.
+> ✅ **MVP v0.1.0 is complete** — connected to a real AI provider (OpenAI-compatible protocol); the main flow is usable.
 
 ## Features
 
-- 🖼️ One-shot ID-photo base generation — upload → quality check → params → AI → download, all local.
-- 🎨 Parametric generation — size (1-inch / 2-inch) and background color (white / blue / red).
-- 🧩 Multi-provider config center — multiple providers, base URLs, and API keys; OpenAI-compatible protocol first.
-- 🔀 Tiered model routing — base / high-quality / fallback layers with automatic failover.
+- 🖼️ One-shot ID-photo base generation — upload → params → AI → download, all local.
+- 🤖 Real AI integration — OpenAI-compatible protocol (`/images/edits` img2img, `/images/generations` text2img, `/chat/completions` vision check), with resolution tiers (1k/2k/4k), aspect ratios, multi-image reference.
+- 🎨 Parametric generation — size presets, background color, quality tier, resolution, aspect ratio.
+- 📑 Template management — built-in ID-photo / creative templates, custom templates, category grouping, cover images.
+- 🧩 Multi-model config center — multiple models / base URLs / API keys; default model per category (image-generation / image-recognition); built-in connectivity test.
+- 📊 Usage dashboard — KPI cards, 30-day trend, category share, model ranking, cache size (via [VChart](https://visactor.io/vchart)).
 - 💾 Local-first — SQLite (WAL) for metadata; originals and outputs live on disk under the user directory.
 - 📜 Local task queue — `pending → running → succeeded | failed`, polled by the renderer.
-- 🎯 High-density workstation UI — Figma-aligned design tokens, dark purple theme, Inter @ 13px.
+- 📝 Local logging — main-process logs persisted to disk with an in-app viewer.
+- 🎯 High-density workstation UI — design-token-driven, dark purple theme, Inter @ 13px.
 - 🔒 Secure sandbox — `contextIsolation: true`, `nodeIntegration: false`.
 
 ## Quick Start
