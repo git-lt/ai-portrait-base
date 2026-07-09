@@ -132,7 +132,7 @@
 |---|---|---|
 | `viewport-w` | 1440px | 设计基准视口宽（与主进程建窗 `width: 1440` 一致） |
 | `viewport-h` | 900px | 设计基准视口高 |
-| `sidebar-w` | 220px | 侧边栏宽（展开态） |
+| `sidebar-w` | 200px | 侧边栏宽（展开态） |
 | `content-w` | 840px | 中间内容区宽 |
 | `panel-w` | 380px | 右侧结果 / 参数面板宽 |
 | `content-padding` | 24px | 内容区内边距 |
@@ -248,7 +248,7 @@
   --radius-full: 24px;
 
   /* Layout */
-  --sidebar-w: 220px;
+  --sidebar-w: 200px;
   --content-w: 840px;
   --panel-w: 380px;
   --content-padding: 24px;

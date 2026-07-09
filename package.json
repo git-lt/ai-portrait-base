@@ -5,6 +5,12 @@
   "version": "0.1.0",
   "type": "module",
   "main": "dist/main/index.js",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "volta": {
+    "node": "24.13.0"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",

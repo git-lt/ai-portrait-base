@@ -12,7 +12,7 @@
         root: '[--sidebar-width-icon:68px]',
         container: 'h-full',
         inner: 'flex size-full flex-col overflow-hidden divide-y divide-white/6',
-        header: isMac ? 'p-3 pb-2 pt-6' : 'p-3 pb-2',
+        header: isMac ? 'p-3 pb-2 pt-6 app-region-drag' : 'p-3 pb-2 app-region-drag',
         body: 'flex-1 py-3 px-3 gap-2',
         footer: 'px-3 pt-2 pb-0',
         rail: 'hidden'
@@ -99,6 +99,56 @@
         <div class="page-title">{{ pageTitle }}</div>
 
         <div class="topbar-right app-region-no-drag">
+          <UPopover v-model:open="modelSwitcherOpen" :content="{ align: 'end', sideOffset: 8 }">
+            <UButton
+              type="button"
+              color="neutral"
+              variant="soft"
+              size="sm"
+              class="model-switcher"
+              :class="{ disabled: imageModelsLoading || imageModelsSwitching || imageGenModels.length === 0 }"
+              :title="modelSwitcherTitle"
+              :disabled="imageModelsLoading || imageModelsSwitching || imageGenModels.length === 0"
+            >
+              <span class="model-switcher-label ellipsis">{{ selectedImageModelLabel }}</span>
+              <UIcon name="i-lucide-chevron-down" class="model-switcher-chev" />
+            </UButton>
+
+            <template #content>
+              <div class="model-cascader">
+                <div class="cascader-col provider-col">
+                  <button
+                    v-for="group in imageProviderGroups"
+                    :key="group.id"
+                    type="button"
+                    class="cascader-option"
+                    :class="{ active: activeProviderId === group.id }"
+                    @mouseenter="activeProviderId = group.id"
+                    @click="activeProviderId = group.id"
+                  >
+                    <span class="ellipsis">{{ group.name }}</span>
+                    <span class="cascader-count">{{ group.models.length }}</span>
+                  </button>
+                </div>
+                <div class="cascader-col model-col">
+                  <button
+                    v-for="m in activeProviderModels"
+                    :key="m.id"
+                    type="button"
+                    class="cascader-option model-option"
+                    :class="{ active: selectedImageModelId === m.id }"
+                    :disabled="imageModelsSwitching"
+                    @click="onImageModelChange(m.id)"
+                  >
+                    <span class="ellipsis">{{ m.modelId }}</span>
+                    <UIcon v-if="selectedImageModelId === m.id" name="i-lucide-check" class="cascader-check" />
+                  </button>
+                  <p v-if="!activeProviderModels.length" class="cascader-empty">该供应商暂无模型</p>
+                </div>
+              </div>
+            </template>
+          </UPopover>
+
           <UButton
             icon="i-lucide-scroll-text"
             color="neutral"
@@ -137,11 +187,19 @@ import { useRoute, useRouter } from 'vue-router';
 import { useColorMode } from '@vueuse/core';
 import LogViewer from '../components/LogViewer.vue';
 import appLogo from '../assets/icons/icon-128.png';
+import type { ModelConfig, Provider } from '../types/window';
 
 const route = useRoute();
 const router = useRouter();
 const open = ref(true);
 const logOpen = ref(false);
+const imageModelsLoading = ref(false);
+const imageModelsSwitching = ref(false);
+const imageGenModels = ref<ModelConfig[]>([]);
+const imageProviders = ref<Provider[]>([]);
+const selectedImageModelId = ref('');
+const modelSwitcherOpen = ref(false);
+const activeProviderId = ref('');
 // 与 App.vue 中的 useColorMode 共享同一 storageKey，确保状态一致。
 const colorMode = useColorMode({
   selector: 'html',
@@ -164,6 +222,88 @@ const side = 'left';
 const isMac = computed(() => /Mac|iPhone|iPad/.test(navigator.userAgent));
 const isMaximized = ref(false);
 
+type ImageProviderGroup = {
+  id: string;
+  name: string;
+  models: ModelConfig[];
+};
+
+const imageProviderGroups = computed<ImageProviderGroup[]>(() => {
+  const providerNameMap = new Map(imageProviders.value.map((p) => [p.id, p.name]));
+  const groups = new Map<string, ImageProviderGroup>();
+  for (const m of imageGenModels.value) {
+    const id = m.providerId || '__ungrouped__';
+    const fallbackName = m.providerId ? providerNameMap.get(m.providerId) || m.providerId : '未归属供应商';
+    if (!groups.has(id)) groups.set(id, { id, name: fallbackName, models: [] });
+    groups.get(id)!.models.push(m);
+  }
+  return Array.from(groups.values());
+});
+
+const activeProviderModels = computed(() =>
+  imageProviderGroups.value.find((group) => group.id === activeProviderId.value)?.models ?? []
+);
+
+const selectedImageModelLabel = computed(() => {
+  if (imageModelsLoading.value) return '加载模型…';
+  const selected = imageGenModels.value.find((m) => m.id === selectedImageModelId.value);
+  return selected?.modelId || '未配置生成模型';
+});
+
+const modelSwitcherTitle = computed(() => {
+  if (imageModelsLoading.value) return '正在加载图片生成模型';
+  if (imageGenModels.value.length === 0) return '未配置可用的图片生成模型';
+  const selected = imageGenModels.value.find((m) => m.id === selectedImageModelId.value);
+  return selected ? `当前图片生成模型：${selected.modelId}` : '请选择默认图片生成模型';
+});
+
+async function loadImageModels() {
+  imageModelsLoading.value = true;
+  try {
+    const [list, providers] = await Promise.all([
+      window.portraitbase.listModels(),
+      window.portraitbase.listProviders()
+    ]);
+    const imageModels = list.filter((m) => m.category === 'image-generation' && m.enabled !== 0);
+    imageProviders.value = providers;
+    imageGenModels.value = imageModels;
+    selectedImageModelId.value = imageModels.find((m) => m.isDefault)?.id || imageModels[0]?.id || '';
+    const selected = imageModels.find((m) => m.id === selectedImageModelId.value);
+    activeProviderId.value = selected?.providerId || imageProviderGroups.value[0]?.id || '';
+  } catch (err) {
+    console.error('[WorkspaceLayout] 加载图片生成模型失败：', err);
+    imageGenModels.value = [];
+    imageProviders.value = [];
+    selectedImageModelId.value = '';
+    activeProviderId.value = '';
+  } finally {
+    imageModelsLoading.value = false;
+  }
+}
+
+async function onImageModelChange(value: string | number | boolean | undefined) {
+  const id = typeof value === 'string' ? value : '';
+  if (!id || imageModelsSwitching.value) return;
+  const model = imageGenModels.value.find((m) => m.id === id);
+  if (!model) return;
+  imageModelsSwitching.value = true;
+  try {
+    const res = await window.portraitbase.setDefaultModel({ id, category: 'image-generation' });
+    if (!res.ok) {
+      console.error('[WorkspaceLayout] 切换默认图片生成模型失败：', res.error || '未知错误');
+      await loadImageModels();
+      return;
+    }
+    modelSwitcherOpen.value = false;
+    await loadImageModels();
+  } catch (err) {
+    console.error('[WorkspaceLayout] 切换默认图片生成模型失败：', err);
+    await loadImageModels();
+  } finally {
+    imageModelsSwitching.value = false;
+  }
+}
+
 async function syncMaximized() {
   const res = await window.portraitbase.windowIsMaximized();
   isMaximized.value = res.maximized;
@@ -182,6 +322,7 @@ async function onClose() {
 
 onMounted(() => {
   syncMaximized();
+  loadImageModels();
 });
 
 const selectedWorkspace = {
@@ -196,14 +337,14 @@ const pageTitle = computed(() => String(route.meta.title || ''));
 
 const navigationUi = {
   // link 不写水平 padding，交由 Nuxt UI 按 collapsed 状态切换（展开 px-2.5 / 折叠 px-1.5）
-  link: 'h-12 rounded-[10px] py-1.5 text-lg font-medium transition-colors',
+  link: 'h-11 rounded-[10px] py-1.5 text-base font-medium transition-colors',
   linkLabel: 'truncate',
-  linkLeadingIcon: 'shrink-0 text-2xl',
+  linkLeadingIcon: 'shrink-0 text-[22px]',
   linkTrailing: 'ms-auto',
   linkTrailingBadge: 'ml-2 rounded-full px-1.5 py-0 text-xs',
   childList: 'mt-1 ml-5 space-y-1',
   childItem: 'list-none',
-  childLink: 'h-11 rounded-[10px] px-3 text-base',
+  childLink: 'h-[42px] rounded-[10px] px-3 text-sm',
   childLinkLabel: 'truncate'
 };
 
@@ -260,6 +401,16 @@ watch(
 /* 折叠态：导航菜单图标在侧边栏中线居中对齐 */
 .nav-wrap.collapsed :deep(a) {
   justify-content: center;
+}
+
+.nav-wrap :deep(a) {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.nav-wrap :deep(a:hover),
+.nav-wrap :deep(a[aria-current='page']),
+.nav-wrap :deep(a[data-active='true']) {
+  color: rgba(255, 255, 255, 0.94);
 }
 
 /* 品牌区（替代原 UButton）：纯展示 logo + 应用名，无下拉交互 */
@@ -346,6 +497,127 @@ watch(
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+
+.model-switcher {
+  width: 140px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.model-switcher:disabled,
+.model-switcher.disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.model-switcher-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text-hint);
+}
+
+.model-switcher-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+}
+
+.model-switcher-chev {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--color-text-hint);
+}
+
+.model-cascader {
+  display: grid;
+  grid-template-columns: 150px 190px;
+  min-height: 180px;
+  overflow: hidden;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-card);
+}
+
+.cascader-col {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: var(--space-xs);
+}
+
+.provider-col {
+  border-right: 1px solid var(--color-border-subtle);
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.cascader-option {
+  width: 100%;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 0 var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font-size: var(--font-size-xs);
+  text-align: left;
+}
+
+.cascader-option:hover,
+.cascader-option.active {
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+}
+
+.cascader-count {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-card);
+  color: var(--color-text-hint);
+  font-size: 10px;
+}
+
+.model-option.active {
+  color: var(--color-accent-light);
+}
+
+.cascader-check {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-left: auto;
+  color: var(--color-accent-light);
+}
+
+.cascader-empty {
+  margin: 0;
+  padding: var(--space-sm);
+  color: var(--color-text-hint);
+  font-size: var(--font-size-xs);
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .theme-switcher {

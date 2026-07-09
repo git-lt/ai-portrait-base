@@ -4,6 +4,7 @@ import { LoggerService } from './logger.js';
 import fs from 'node:fs';
 
 export type TestModelCategory = 'image-recognition' | 'image-generation';
+export type ProviderProtocol = 'openai' | 'gemini';
 
 export type ImageQuality = 'low' | 'medium' | 'high';
 export type ResolutionTier = '1k' | '2k' | '4k';
@@ -52,6 +53,7 @@ function computeSize(resolution: ResolutionTier, ratio: AspectRatio): string {
 
 export type TestModelPayload = {
   category: TestModelCategory;
+  protocol?: ProviderProtocol;
   baseUrl: string;
   apiKey: string;
   modelId: string;
@@ -93,6 +95,17 @@ export type GenerateResult =
   | { ok: true; mimeType: string; width: number; height: number; buffer: Buffer }
   | { ok: false; error: string };
 
+export type ProviderUsageResult =
+  | {
+      ok: true;
+      todayCost: number;
+      balance: number;
+      unit: string;
+      isValid: boolean;
+      planName?: string;
+    }
+  | { ok: false; error: string };
+
 /** 模型配置行（model_configs 表）的最小子集 */
 type ModelConfigRow = {
   id: string;
@@ -100,25 +113,31 @@ type ModelConfigRow = {
   apiKey: string;
   modelId: string;
   category: string;
+  providerId?: string | null;
+  protocol: ProviderProtocol;
 };
 
-/** 证件照生成兜底提示词（前端未传 prompt 时使用） */
-const DEFAULT_CERTIFICATE_PROMPT =
-  '专业证件照，正面免冠半身，五官清晰，中性表情，光线均匀，皮肤自然，高清写实，保留本人特征';
+type GeminiPart = {
+  text?: string;
+  inlineData?: {
+    mimeType: string;
+    data: string;
+  };
+};
 
-/** 预处理（清晰化 + 全身转半身 + 3:4 竖图）提示词 */
-const PREFETCH_PROMPT = [
-  '严格保持与原图完全一致的面部解剖结构、人物身份特征。',
-  '保留原始表情、视线、姿势，不允许任何偏差。',
-  '服装、头发、皮肤与背景元素的结构和设计必须完全不变。',
-  '以自然真实的方式恢复细节层次。增强毛孔、细纹、发丝、睫毛、织物纹理、缝线与材质边缘，同时避免引入任何风格化效果。',
-  '严格保留原始色彩科学、白平衡与明暗层次关系。光照方向、强度、对比度与阴影表现必须与原图精准一致，仅提升清晰度并扩展动态范围。不允许重新布光或改变形体。',
-  '去除所有颗粒噪点。应用受控锐化与高频细节重建。去除压缩伪影与噪声，同时保留真实纹理。禁止磨皮、塑料感皮肤或人为光泽。',
-  '整张图像中的面部特征必须保持一致，解剖结构连贯，边缘干净稳定。',
-  '负面约束：禁止形变、面部漂移、修改手部、透视扭曲、添加文字或图形、虚构细节、风格化渲染。',
-  '最终输出必须呈现为与参考图完全一致的真实照片级超分辨率增强效果，仅在清晰度、锐度与分辨率上得到提升。',
-  '将画面裁剪为半身像，比例严格 3:4 竖图，头部位于上方，保留肩部以上至胸部。'
-].join('');
+/**
+ * 预处理兜底提示词：仅当 params.prefetchPrompt 为空时使用。
+ * 权威默认值已移至前端（settings.prefetchPrompt），这里保留一段最小兜底，
+ * 避免前端设置异常时预处理拿不到提示词。
+ */
+const PREFETCH_FALLBACK_PROMPT =
+  '严格保持与原图完全一致的面部解剖结构、人物身份特征，保留原始表情、视线、姿势。' +
+  '优化皮肤质感（影楼级轻微磨皮、去除明显瑕疵、统一肤色、矫正色温）。' +
+  '将画面裁剪为半身像，比例严格 3:4 竖图，头部位于上方，保留肩部以上至胸部。';
+
+/** 证件照生成兜底提示词（前端未传 prompt 时使用） */
+const CERTIFICATE_FALLBACK_PROMPT =
+  '专业证件照，正面免冠半身，五官清晰，中性表情，光线均匀，皮肤自然，高清写实，保留本人特征';
 
 /** resolution 档位 → 与证件照 3:4 比例适配的实际尺寸（{w}x{h}，长边对齐，偶数） */
 function computeCertificateSize(resolution?: string): string {
@@ -135,6 +154,61 @@ export class AiService {
     private files: FileService,
     private logger: LoggerService
   ) {}
+
+  async getProviderUsage(provider: { apiBaseUrl: string; apiKey: string }): Promise<ProviderUsageResult> {
+    const baseUrl = this.normalizeOpenAiBaseUrl(provider.apiBaseUrl || '');
+    const apiKey = (provider.apiKey || '').trim();
+    if (!baseUrl || !apiKey) return { ok: false, error: '缺少 BaseUrl 或 APIKey' };
+
+    const date = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+    const url = `${baseUrl}/usage?start_date=${date}&end_date=${date}&days=30&timezone=Asia%2FShanghai`;
+
+    try {
+      const { res } = await this.safeFetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` }
+      }, 'provider-usage');
+      const parsed = await this.parseJsonSafely(res, 'provider-usage');
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      if (!res.ok) {
+        const message = typeof parsed.data?.error === 'string'
+          ? parsed.data.error
+          : parsed.data?.error?.message || res.statusText || `HTTP ${res.status}`;
+        return { ok: false, error: message };
+      }
+
+      const data = parsed.data as {
+        balance?: number;
+        remaining?: number;
+        unit?: string;
+        isValid?: boolean;
+        planName?: string;
+        usage?: {
+          today?: {
+            actual_cost?: number;
+            cost?: number;
+          };
+        };
+      };
+      const todayCost = Number(data.usage?.today?.actual_cost ?? data.usage?.today?.cost ?? 0);
+      const balance = Number(data.remaining ?? data.balance ?? 0);
+      return {
+        ok: true,
+        todayCost: Number.isFinite(todayCost) ? todayCost : 0,
+        balance: Number.isFinite(balance) ? balance : 0,
+        unit: data.unit || 'USD',
+        isValid: data.isValid !== false,
+        planName: data.planName
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
 
   /**
    * 生成图片（任务驱动入口）。
@@ -154,18 +228,44 @@ export class AiService {
       return { ok: false, error: '输入图片文件不存在' };
     }
 
-    const baseUrl = this.normalizeBaseUrl(model.baseUrl.trim());
+    const protocol = this.normalizeProtocol(model.protocol);
+    const baseUrl = protocol === 'gemini'
+      ? this.normalizeGeminiBaseUrl(model.baseUrl.trim())
+      : this.normalizeOpenAiBaseUrl(model.baseUrl.trim());
     const tag = payload.category === 'prefetch' || payload.templateId === 'prefetch-enhance' ? 'prefetch' : 'generate';
 
     try {
       // 预处理任务：清晰化 + 全身转半身 + 3:4 竖图，走独立的提示词
       if (payload.category === 'prefetch' || payload.templateId === 'prefetch-enhance') {
+        const prefetchPrompt = (payload.params?.prefetchPrompt as string | undefined)?.trim();
         this.logger.info('AiService:prefetch', '开始预处理', {
           model: model.modelId,
           baseUrl,
-          inputPath: payload.inputPath
+          inputPath: payload.inputPath,
+          promptSource: prefetchPrompt ? 'params' : 'fallback',
+          prompt: (prefetchPrompt || PREFETCH_FALLBACK_PROMPT).slice(0, 160),
+          protocol
         });
-        return await this.prefetchEnhance(baseUrl, model.apiKey.trim(), model.modelId, payload.inputPath, payload.params?.resolution, payload.params?.quality as string | undefined);
+        if (protocol === 'gemini') {
+          return await this.generateImageWithGemini(
+            baseUrl,
+            model.apiKey.trim(),
+            model.modelId,
+            prefetchPrompt || PREFETCH_FALLBACK_PROMPT,
+            payload.inputPath,
+            payload.params?.resolution,
+            payload.params?.quality as string | undefined
+          );
+        }
+        return await this.prefetchEnhance(
+          baseUrl,
+          model.apiKey.trim(),
+          model.modelId,
+          prefetchPrompt || PREFETCH_FALLBACK_PROMPT,
+          payload.inputPath,
+          payload.params?.resolution,
+          payload.params?.quality as string | undefined
+        );
       }
 
       const prompt = this.buildCertificatePrompt(payload.params || {});
@@ -179,8 +279,23 @@ export class AiService {
         baseUrl,
         inputPath: payload.inputPath,
         referenceImage: referenceImage || null,
-        prompt: finalPrompt.slice(0, 160)
+        prompt: finalPrompt.slice(0, 160),
+        protocol
       });
+
+      if (protocol === 'gemini') {
+        return await this.generateImageWithGemini(
+          baseUrl,
+          model.apiKey.trim(),
+          model.modelId,
+          finalPrompt,
+          payload.inputPath,
+          payload.params?.resolution,
+          payload.params?.quality as string | undefined,
+          referenceImage,
+          payload.params?.aspectRatio as string | undefined
+        );
+      }
 
       return await this.editImageForGeneration(
         baseUrl,
@@ -201,24 +316,25 @@ export class AiService {
     }
   }
 
-  /** 预处理增强：复用图生图 multipart 协议，固定提示词，3:4 竖图 */
+  /** 预处理增强：复用图生图 multipart 协议，提示词由调用方传入，3:4 竖图 */
   private async prefetchEnhance(
     baseUrl: string,
     apiKey: string,
     modelId: string,
+    prompt: string,
     imagePath: string,
     resolution?: string,
     quality?: string
   ): Promise<GenerateResult> {
-    return this.editImageForGeneration(baseUrl, apiKey, modelId, PREFETCH_PROMPT, imagePath, resolution || '2k', quality);
+    return this.editImageForGeneration(baseUrl, apiKey, modelId, prompt, imagePath, resolution || '2k', quality);
   }
 
   /**
    * 证件照最终提示词：前端已按表单选择拼装好完整 prompt，
-   * 这里仅做兜底（为空时用默认模板）。
+   * 这里仅做兜底（为空时用最小默认）。
    */
   private buildCertificatePrompt(params: GeneratePayload['params']): string {
-    return params.prompt?.trim() || DEFAULT_CERTIFICATE_PROMPT;
+    return params.prompt?.trim() || CERTIFICATE_FALLBACK_PROMPT;
   }
 
   /** 多图生成时强制声明图片角色：第一张底片，第二张参考图。 */
@@ -255,6 +371,7 @@ export class AiService {
     form.append('model', modelId);
     form.append('prompt', prompt);
     form.append('image', new Blob([buffer], { type: mime }), filename);
+    form.append('response_format', 'url');
     if (referenceImagePath) {
       if (!fs.existsSync(referenceImagePath)) return { ok: false, error: '参考图文件不存在' };
       const refBuffer = fs.readFileSync(referenceImagePath);
@@ -263,7 +380,6 @@ export class AiService {
       const refFilename = refExt === 'png' ? 'style-reference.png' : 'style-reference.jpg';
       form.append('image', new Blob([refBuffer], { type: refMime }), refFilename);
     }
-    form.append('response_format', 'b64_json');
     const size = this.resolveSize({ resolution: resolution as ResolutionTier, aspectRatio: aspectRatio as AspectRatio }) || computeCertificateSize(resolution);
     form.append('size', size);
     if (quality) form.append('quality', quality);
@@ -307,8 +423,17 @@ export class AiService {
   /** 查询某分类下默认启用的模型；查不到返回 null */
   private getDefaultModel(category: 'image-generation' | 'image-recognition'): ModelConfigRow | null {
     const row = this.db.raw().prepare(
-      `SELECT id, baseUrl, apiKey, modelId, category FROM model_configs
-       WHERE category = ? AND isDefault = 1 AND enabled = 1 LIMIT 1`
+      `SELECT m.id,
+              m.baseUrl,
+              m.apiKey,
+              m.modelId,
+              m.category,
+              m.providerId,
+              COALESCE(p.protocol, 'openai') AS protocol
+       FROM model_configs m
+       LEFT JOIN providers p ON p.id = m.providerId
+       WHERE m.category = ? AND m.isDefault = 1 AND m.enabled = 1
+       LIMIT 1`
     ).get(category) as ModelConfigRow | undefined;
     return row ?? null;
   }
@@ -319,7 +444,10 @@ export class AiService {
    * - image-generation：有参考图 → /images/edits（图生图）；无图 → /images/generations（文生图）
    */
   async testModel(payload: TestModelPayload): Promise<TestModelResult> {
-    const baseUrl = this.normalizeBaseUrl((payload.baseUrl || '').trim());
+    const protocol = this.normalizeProtocol(payload.protocol);
+    const baseUrl = protocol === 'gemini'
+      ? this.normalizeGeminiBaseUrl((payload.baseUrl || '').trim())
+      : this.normalizeOpenAiBaseUrl((payload.baseUrl || '').trim());
     const apiKey = (payload.apiKey || '').trim();
     const modelId = (payload.modelId || '').trim();
     const prompt = (payload.prompt || '').trim();
@@ -331,6 +459,7 @@ export class AiService {
 
     this.logger.info('AiService', 'testModel 开始', {
       category: payload.category,
+      protocol,
       model: modelId,
       baseUrl,
       prompt: prompt.slice(0, 120),
@@ -339,6 +468,17 @@ export class AiService {
     });
 
     try {
+      if (protocol === 'gemini') {
+        switch (payload.category) {
+          case 'image-recognition':
+            return await this.testGeminiTextOrVision(baseUrl, apiKey, modelId, prompt, payload.imagePath);
+          case 'image-generation':
+            return await this.testGeminiImageGeneration(baseUrl, apiKey, modelId, prompt, payload.imagePath, payload.imageGen);
+          default:
+            return { ok: false, error: `不支持的模型分类：${payload.category}` };
+        }
+      }
+
       switch (payload.category) {
         case 'image-recognition':
           return await this.testVision(baseUrl, apiKey, modelId, prompt, payload.imagePath);
@@ -355,6 +495,217 @@ export class AiService {
     }
   }
 
+  /* ---------------- Gemini 原生协议 ---------------- */
+  private async testGeminiTextOrVision(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    imagePath?: string
+  ): Promise<TestModelResult> {
+    const parts: GeminiPart[] = [{ text: prompt }];
+    if (imagePath) {
+      const imageData = this.readImageData(imagePath);
+      if (!imageData.ok) return { ok: false, error: imageData.error };
+      parts.push({
+        inlineData: {
+          mimeType: imageData.mimeType,
+          data: imageData.b64
+        }
+      });
+    }
+
+    const { res, latencyMs } = await this.safeFetch(this.geminiGenerateContentUrl(baseUrl, modelId), {
+      method: 'POST',
+      headers: this.geminiJsonHeaders(apiKey),
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts
+          }
+        ]
+      })
+    }, imagePath ? 'gemini-vision' : 'gemini-text');
+    if (!res.ok) return this.httpError(res, latencyMs);
+
+    const parsed = await this.parseJsonSafely(res, imagePath ? 'gemini-vision' : 'gemini-text');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const content = this.extractGeminiText(parsed.data);
+    if (!content) return { ok: false, error: '响应中没有有效的文本内容' };
+    return { ok: true, kind: 'text', content, latencyMs };
+  }
+
+  private async testGeminiImageGeneration(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    imagePath?: string,
+    opts?: ImageGenOptions
+  ): Promise<TestModelResult> {
+    const result = await this.requestGeminiImage(baseUrl, apiKey, modelId, prompt, {
+      imagePath,
+      resolution: opts?.resolution,
+      quality: opts?.quality,
+      aspectRatio: opts?.aspectRatio,
+      tag: imagePath ? 'gemini-edit' : 'gemini-gen'
+    });
+    if (!result.ok) return result;
+
+    return {
+      ok: true,
+      kind: 'image',
+      content: result.buffer.toString('base64'),
+      mimeType: result.mimeType,
+      savedPath: this.saveTestImage(result.buffer, result.mimeType),
+      latencyMs: result.latencyMs
+    };
+  }
+
+  private async generateImageWithGemini(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    imagePath: string,
+    resolution?: string,
+    quality?: string,
+    referenceImagePath?: string,
+    aspectRatio?: string
+  ): Promise<GenerateResult> {
+    const result = await this.requestGeminiImage(baseUrl, apiKey, modelId, prompt, {
+      imagePath,
+      referenceImagePath,
+      resolution,
+      quality,
+      aspectRatio,
+      tag: 'gemini-generate'
+    });
+    if (!result.ok) return { ok: false, error: result.error };
+    return {
+      ok: true,
+      mimeType: result.mimeType,
+      width: 0,
+      height: 0,
+      buffer: result.buffer
+    };
+  }
+
+  private async requestGeminiImage(
+    baseUrl: string,
+    apiKey: string,
+    modelId: string,
+    prompt: string,
+    opts: {
+      imagePath?: string;
+      referenceImagePath?: string;
+      resolution?: string;
+      quality?: string;
+      aspectRatio?: string;
+      tag: string;
+    }
+  ): Promise<{ ok: true; buffer: Buffer; mimeType: string; latencyMs: number } | { ok: false; error: string }> {
+    const parts: GeminiPart[] = [{ text: this.buildGeminiImagePrompt(prompt, opts.resolution, opts.quality, opts.aspectRatio) }];
+    if (opts.imagePath) {
+      const imageData = this.readImageData(opts.imagePath);
+      if (!imageData.ok) return { ok: false, error: imageData.error };
+      parts.push({
+        inlineData: {
+          mimeType: imageData.mimeType,
+          data: imageData.b64
+        }
+      });
+    }
+    if (opts.referenceImagePath) {
+      const referenceData = this.readImageData(opts.referenceImagePath);
+      if (!referenceData.ok) return { ok: false, error: `参考图${referenceData.error}` };
+      parts.push({
+        inlineData: {
+          mimeType: referenceData.mimeType,
+          data: referenceData.b64
+        }
+      });
+    }
+
+    const { res, latencyMs } = await this.safeFetch(this.geminiGenerateContentUrl(baseUrl, modelId), {
+      method: 'POST',
+      headers: this.geminiJsonHeaders(apiKey),
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts
+          }
+        ],
+        generationConfig: {
+          responseModalities: ['IMAGE', 'TEXT']
+        }
+      })
+    }, opts.tag);
+    if (!res.ok) return this.httpError(res, latencyMs) as Promise<{ ok: false; error: string }>;
+
+    const parsed = await this.parseJsonSafely(res, opts.tag);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const image = this.extractGeminiImage(parsed.data);
+    if (!image) {
+      const text = this.extractGeminiText(parsed.data);
+      return { ok: false, error: text ? `响应中未包含图片，仅返回文本：${text.slice(0, 120)}` : '响应中未包含图片' };
+    }
+    return {
+      ok: true,
+      buffer: Buffer.from(image.data, 'base64'),
+      mimeType: image.mimeType,
+      latencyMs
+    };
+  }
+
+  private buildGeminiImagePrompt(prompt: string, resolution?: string, quality?: string, aspectRatio?: string): string {
+    const constraints: string[] = [];
+    if (aspectRatio) constraints.push(`输出图片比例为 ${aspectRatio}`);
+    if (resolution) {
+      const longEdge = resolution === '4k' ? 4096 : resolution === '1k' ? 1024 : 2048;
+      constraints.push(`长边约 ${longEdge}px`);
+    }
+    if (quality) constraints.push(`质量档位：${quality}`);
+    if (constraints.length === 0) return prompt;
+    return `${prompt}\n\n输出要求：${constraints.join('，')}。`;
+  }
+
+  private extractGeminiText(data: unknown): string {
+    const candidates = (data as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })?.candidates || [];
+    return candidates
+      .flatMap((candidate) => candidate.content?.parts || [])
+      .map((part) => part.text)
+      .filter((text): text is string => typeof text === 'string' && text.trim().length > 0)
+      .join('\n')
+      .trim();
+  }
+
+  private extractGeminiImage(data: unknown): { data: string; mimeType: string } | null {
+    const candidates = (data as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{
+            inlineData?: { data?: string; mimeType?: string };
+            inline_data?: { data?: string; mime_type?: string; mimeType?: string };
+          }>;
+        };
+      }>;
+    })?.candidates || [];
+    for (const part of candidates.flatMap((candidate) => candidate.content?.parts || [])) {
+      const inline = part.inlineData;
+      if (inline?.data) {
+        return { data: inline.data, mimeType: inline.mimeType || 'image/png' };
+      }
+      const snakeInline = part.inline_data;
+      if (snakeInline?.data) {
+        return { data: snakeInline.data, mimeType: snakeInline.mime_type || snakeInline.mimeType || 'image/png' };
+      }
+    }
+    return null;
+  }
+
   /* ---------------- 文本对话 / 图片识别（多模态对话） ---------------- */
   private async testTextChat(
     baseUrl: string,
@@ -364,7 +715,7 @@ export class AiService {
   ): Promise<TestModelResult> {
     const { res, latencyMs } = await this.safeFetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: this.jsonHeaders(apiKey),
+      headers: this.openAiJsonHeaders(apiKey),
       body: JSON.stringify({
         model: modelId,
         messages: [{ role: 'user', content: prompt }],
@@ -395,7 +746,7 @@ export class AiService {
   ): Promise<TestModelResult> {
     const { res, latencyMs } = await this.safeFetch(`${baseUrl}/responses`, {
       method: 'POST',
-      headers: this.jsonHeaders(apiKey),
+      headers: this.openAiJsonHeaders(apiKey),
       body: JSON.stringify({
         model: modelId,
         input: prompt
@@ -433,7 +784,7 @@ export class AiService {
 
     const { res, latencyMs } = await this.safeFetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: this.jsonHeaders(apiKey),
+      headers: this.openAiJsonHeaders(apiKey),
       body: JSON.stringify({
         model: modelId,
         messages: [
@@ -474,7 +825,7 @@ export class AiService {
   ): Promise<TestModelResult> {
     const { res, latencyMs } = await this.safeFetch(`${baseUrl}/responses`, {
       method: 'POST',
-      headers: this.jsonHeaders(apiKey),
+      headers: this.openAiJsonHeaders(apiKey),
       body: JSON.stringify({
         model: modelId,
         input: [
@@ -526,7 +877,7 @@ export class AiService {
       model: modelId,
       prompt,
       n: 1,
-      response_format: 'b64_json'
+      response_format: 'url'
     };
     const sizeOpt = this.resolveSize(opts);
     if (sizeOpt) body.size = sizeOpt;
@@ -535,7 +886,7 @@ export class AiService {
     const startedAt = Date.now();
     const { res, latencyMs } = await this.safeFetch(`${baseUrl}/images/generations`, {
       method: 'POST',
-      headers: this.jsonHeaders(apiKey),
+      headers: this.openAiJsonHeaders(apiKey),
       body: JSON.stringify(body)
     }, 'gen');
     if (!res.ok) return this.httpError(res, latencyMs);
@@ -598,6 +949,7 @@ export class AiService {
     form.append('model', modelId);
     form.append('prompt', prompt);
     form.append('image', new Blob([buffer], { type: mime }), filename);
+    form.append('response_format', 'url');
     const sizeOpt = this.resolveSize(opts);
     if (sizeOpt) form.append('size', sizeOpt);
     if (opts?.quality) form.append('quality', opts.quality);
@@ -642,27 +994,53 @@ export class AiService {
   }
 
   /* ---------------- 工具方法 ---------------- */
-  private jsonHeaders(apiKey: string): Record<string, string> {
+  private openAiJsonHeaders(apiKey: string): Record<string, string> {
     return {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`
     };
   }
 
+  private geminiJsonHeaders(apiKey: string): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey
+    };
+  }
+
+  private normalizeProtocol(protocol: unknown): ProviderProtocol {
+    return protocol === 'gemini' ? 'gemini' : 'openai';
+  }
+
   /**
-   * 规范化 baseUrl：
+   * 规范化 OpenAI 兼容 baseUrl：
    * - 去掉首尾空白与结尾斜杠
    * - 若未包含 OpenAI 风格的版本段（/v1、/v2 …），自动补 /v1
    *   例：https://api.example.com → https://api.example.com/v1
    *       https://api.openai.com/v1  → 保持不变
    */
-  private normalizeBaseUrl(raw: string): string {
+  private normalizeOpenAiBaseUrl(raw: string): string {
     let url = raw.trim().replace(/\/+$/, '');
     if (!url) return url;
     if (!/\/v\d+(\/|$)/i.test(url)) {
       url = `${url}/v1`;
     }
     return url;
+  }
+
+  /** Gemini 原生接口默认使用 v1beta；若已包含 /v1 或 /v1beta 则保持不变。 */
+  private normalizeGeminiBaseUrl(raw: string): string {
+    let url = raw.trim().replace(/\/+$/, '');
+    if (!url) return url;
+    if (!/\/v\d+(?:beta)?(\/|$)/i.test(url)) {
+      url = `${url}/v1beta`;
+    }
+    return url;
+  }
+
+  private geminiGenerateContentUrl(baseUrl: string, modelId: string): string {
+    const normalizedModel = modelId.trim().replace(/^models\//i, '');
+    return `${baseUrl}/models/${encodeURIComponent(normalizedModel)}:generateContent`;
   }
 
   /**
@@ -700,6 +1078,9 @@ export class AiService {
         const token = val.replace(/^Bearer\s+/i, '');
         const masked = token.length > 8 ? `${token.slice(0, 4)}...${token.slice(-4)}` : '****';
         safeHeaders[k] = `Bearer ${masked}`;
+      } else if (/api-key/i.test(k)) {
+        const val = String(v);
+        safeHeaders[k] = val.length > 8 ? `${val.slice(0, 4)}...${val.slice(-4)}` : '****';
       } else {
         safeHeaders[k] = v;
       }
@@ -722,7 +1103,7 @@ export class AiService {
     });
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 90_000);
+    const timer = setTimeout(() => controller.abort(), 120_000);
     const startedAt = Date.now();
     try {
       const res = await fetch(url, { ...init, signal: controller.signal });
@@ -749,7 +1130,11 @@ export class AiService {
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
       const msg = err instanceof Error ? err.message : String(err);
-      this.logger.error(`AiService:${tag}`, `✗ 请求失败 · ${latencyMs}ms · ${msg}`);
+      const cause = err instanceof Error && err.cause ? String(err.cause) : undefined;
+      this.logger.error(`AiService:${tag}`, `✗ 请求失败 · ${latencyMs}ms · ${msg}`, {
+        name: err instanceof Error ? err.name : undefined,
+        cause
+      });
       throw err;
     } finally {
       clearTimeout(timer);

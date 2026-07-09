@@ -84,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 type Level = 'info' | 'warn' | 'error';
 type LogEntry = { ts: number; level: Level; source: string; message: string; meta?: unknown };
@@ -178,10 +178,13 @@ function onClear() {
   entries.value = [];
 }
 
-function scrollToBottom() {
+async function scrollToBottom() {
+  await nextTick();
   requestAnimationFrame(() => {
-    const el = listEl.value;
-    if (el) el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {
+      const el = listEl.value;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
   });
 }
 
@@ -210,7 +213,11 @@ function stopTimer() {
 
 watch(() => props.open, (v) => {
   if (v) {
-    if (!entries.value.length) loadInitial().then(scrollToBottom);
+    if (!entries.value.length) {
+      loadInitial().then(scrollToBottom);
+    } else {
+      scrollToBottom();
+    }
     startTimer();
   } else {
     stopTimer();

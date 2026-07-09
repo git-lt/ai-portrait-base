@@ -14,6 +14,9 @@ type UploadImageResult =
 /** 模型分类 */
 export type ModelCategory = 'image-recognition' | 'image-generation';
 
+/** 供应商协议类型 */
+export type ProviderProtocol = 'openai' | 'gemini';
+
 /** 模型配置（对应 model_configs 表） */
 export type ModelConfig = {
   id: string;
@@ -25,9 +28,64 @@ export type ModelConfig = {
   remark?: string | null;
   enabled: number;
   isDefault: number;
+  providerId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
+
+/** 供应商（对应 providers 表） */
+export type Provider = {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  apiBaseUrl: string;
+  apiKey: string;
+  category: ModelCategory;
+  type: string;
+  enabled: number;
+  priority: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type SaveProviderPayload = {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  apiBaseUrl: string;
+  apiKey: string;
+  category: ModelCategory;
+  type?: string;
+  enabled?: number;
+  priority?: number;
+  createdAt?: string;
+};
+
+type ProviderModelDraftPayload = {
+  id: string;
+  modelId: string;
+  remark?: string;
+  isDefault?: boolean;
+  createdAt?: string;
+};
+
+type SaveProviderWithModelsPayload = {
+  provider: SaveProviderPayload;
+  models: ProviderModelDraftPayload[];
+};
+
+type ProviderUsageResult =
+  | {
+      ok: true;
+      todayCost: number;
+      balance: number;
+      unit: string;
+      isValid: boolean;
+      planName?: string;
+    }
+  | { ok: false; error: string };
+
+type ProviderUsageMap = Record<string, ProviderUsageResult>;
 
 type SaveModelPayload = {
   id: string;
@@ -39,6 +97,7 @@ type SaveModelPayload = {
   remark?: string;
   enabled?: number;
   isDefault?: boolean;
+  providerId?: string | null;
   createdAt?: string;
 };
 
@@ -65,9 +124,11 @@ type ImageGenOptions = {
 
 type TestModelPayload = {
   category: ModelCategory;
+  protocol?: ProviderProtocol;
   baseUrl: string;
   apiKey: string;
   modelId: string;
+  modelConfigId?: string;
   prompt: string;
   imagePath?: string;
   imageGen?: ImageGenOptions;
@@ -83,6 +144,18 @@ type TestModelResult =
       latencyMs: number;
     }
   | { ok: false; error: string };
+
+type TestGeneration = {
+  id: string;
+  filePath: string;
+  prompt: string;
+  modelConfigId?: string | null;
+  modelId: string;
+  providerId?: string | null;
+  providerName?: string | null;
+  params: string;
+  createdAt: string;
+};
 
 /** 日志级别 */
 type LogLevel = 'info' | 'warn' | 'error';
@@ -144,7 +217,11 @@ declare global {
     portraitbase: {
       getPaths: () => Promise<Record<string, unknown>>;
       listConfig: () => Promise<Record<string, unknown>>;
-      saveProvider: (provider: unknown) => Promise<{ ok: boolean }>;
+      saveProvider: (provider: SaveProviderPayload) => Promise<{ ok: boolean }>;
+      saveProviderWithModels: (payload: SaveProviderWithModelsPayload) => Promise<{ ok: boolean; error?: string }>;
+      listProviders: () => Promise<Provider[]>;
+      listProviderUsage: () => Promise<ProviderUsageMap>;
+      deleteProvider: (providerId: string) => Promise<{ ok: boolean; error?: string }>;
       saveTemplate: (template: unknown) => Promise<{ ok: boolean }>;
       importImage: (filePath: string) => Promise<{ ok: boolean; path: string }>;
       uploadImage: (payload: UploadImagePayload) => Promise<UploadImageResult>;
@@ -163,6 +240,7 @@ declare global {
       revealFile: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
       openFolder: (folderPath: string) => Promise<{ ok: boolean; error?: string }>;
       listTestImages: () => Promise<{ files: string[]; dir: string }>;
+      listTestGenerations: () => Promise<TestGeneration[]>;
       listModels: () => Promise<ModelConfig[]>;
       saveModel: (model: SaveModelPayload) => Promise<SaveModelResult>;
       setDefaultModel: (payload: { id: string; category: string }) => Promise<{ ok: boolean; error?: string }>;

@@ -148,6 +148,11 @@ export function registerIpcHandlers(deps: {
     const rel = path.relative(baseDir, absPath);
     return !(rel.startsWith('..') || path.isAbsolute(rel));
   }
+
+  function normalizeProviderProtocol(protocol: unknown): 'openai' | 'gemini' {
+    return protocol === 'gemini' ? 'gemini' : 'openai';
+  }
+
   ipcMain.handle('app:get-paths', async () => deps.files.getPaths());
   ipcMain.handle('app:list-config', async () => {
     const raw = deps.db.raw();
@@ -160,22 +165,168 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('app:save-provider', async (_e, provider) => {
     const now = new Date().toISOString();
     deps.db.raw().prepare(`
-      INSERT INTO providers (id, name, protocol, apiBaseUrl, apiKey, enabled, priority, createdAt, updatedAt)
-      VALUES (@id, @name, @protocol, @apiBaseUrl, @apiKey, @enabled, @priority, @createdAt, @updatedAt)
+      INSERT INTO providers (id, name, protocol, apiBaseUrl, apiKey, category, type, enabled, priority, createdAt, updatedAt)
+      VALUES (@id, @name, @protocol, @apiBaseUrl, @apiKey, @category, @type, @enabled, @priority, @createdAt, @updatedAt)
       ON CONFLICT(id) DO UPDATE SET
         name=excluded.name,
         protocol=excluded.protocol,
         apiBaseUrl=excluded.apiBaseUrl,
         apiKey=excluded.apiKey,
+        category=excluded.category,
+        type=excluded.type,
         enabled=excluded.enabled,
         priority=excluded.priority,
         updatedAt=excluded.updatedAt
     `).run({
       ...provider,
+      protocol: normalizeProviderProtocol(provider.protocol),
+      category: provider.category || 'image-generation',
+      type: provider.type || '',
       createdAt: provider.createdAt || now,
       updatedAt: now
     });
     return { ok: true };
+  });
+  // 一次性保存供应商及其模型集合（前端弹窗统一提交）
+  ipcMain.handle('app:save-provider-with-models', async (_e, payload: {
+    provider: {
+      id: string;
+      name: string;
+      protocol: string;
+      apiBaseUrl: string;
+      apiKey: string;
+      category?: string;
+      type?: string;
+      enabled?: number;
+      priority?: number;
+      createdAt?: string;
+    };
+    models: Array<{
+      id: string;
+      modelId: string;
+      remark?: string;
+      isDefault?: boolean;
+      createdAt?: string;
+    }>;
+  }) => {
+    if (!payload?.provider?.id || !payload.provider.name || !payload.provider.apiBaseUrl || !payload.provider.apiKey) {
+      return { ok: false as const, error: '缺少供应商必填字段' };
+    }
+    const now = new Date().toISOString();
+    const providerCategory = payload.provider.category || 'image-generation';
+    const db = deps.db.raw();
+    const tx = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO providers (id, name, protocol, apiBaseUrl, apiKey, category, type, enabled, priority, createdAt, updatedAt)
+        VALUES (@id, @name, @protocol, @apiBaseUrl, @apiKey, @category, @type, @enabled, @priority, @createdAt, @updatedAt)
+        ON CONFLICT(id) DO UPDATE SET
+          name=excluded.name,
+          protocol=excluded.protocol,
+          apiBaseUrl=excluded.apiBaseUrl,
+          apiKey=excluded.apiKey,
+          category=excluded.category,
+          type=excluded.type,
+          enabled=excluded.enabled,
+          priority=excluded.priority,
+          updatedAt=excluded.updatedAt
+      `).run({
+        id: payload.provider.id,
+        name: payload.provider.name,
+        protocol: normalizeProviderProtocol(payload.provider.protocol),
+        apiBaseUrl: payload.provider.apiBaseUrl,
+        apiKey: payload.provider.apiKey,
+        category: providerCategory,
+        type: payload.provider.type || '',
+        enabled: payload.provider.enabled ?? 1,
+        priority: payload.provider.priority ?? 1,
+        createdAt: payload.provider.createdAt || now,
+        updatedAt: now
+      });
+
+      const keepIds = payload.models.map((m) => m.id);
+      if (keepIds.length > 0) {
+        const placeholders = keepIds.map(() => '?').join(',');
+        db.prepare(`DELETE FROM model_configs WHERE providerId = ? AND id NOT IN (${placeholders})`)
+          .run(payload.provider.id, ...keepIds);
+      } else {
+        db.prepare(`DELETE FROM model_configs WHERE providerId = ?`).run(payload.provider.id);
+      }
+
+      for (const m of payload.models) {
+        if (!m.id || !m.modelId) continue;
+        const wantDefault = m.isDefault ? 1 : 0;
+        if (wantDefault) {
+          db.prepare(`UPDATE model_configs SET isDefault = 0 WHERE category = ?`).run(providerCategory);
+        }
+        db.prepare(`
+          INSERT INTO model_configs (id, name, baseUrl, apiKey, modelId, category, remark, enabled, isDefault, providerId, createdAt, updatedAt)
+          VALUES (@id, @name, @baseUrl, @apiKey, @modelId, @category, @remark, @enabled, @isDefault, @providerId, @createdAt, @updatedAt)
+          ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,
+            baseUrl=excluded.baseUrl,
+            apiKey=excluded.apiKey,
+            modelId=excluded.modelId,
+            category=excluded.category,
+            remark=excluded.remark,
+            enabled=excluded.enabled,
+            isDefault=excluded.isDefault,
+            providerId=excluded.providerId,
+            updatedAt=excluded.updatedAt
+        `).run({
+          id: m.id,
+          name: m.modelId,
+          baseUrl: payload.provider.apiBaseUrl,
+          apiKey: payload.provider.apiKey,
+          modelId: m.modelId,
+          category: providerCategory,
+          remark: m.remark ?? null,
+          enabled: 1,
+          isDefault: wantDefault,
+          providerId: payload.provider.id,
+          createdAt: m.createdAt || now,
+          updatedAt: now
+        });
+      }
+    });
+    tx();
+    return { ok: true as const };
+  });
+  // 供应商列表
+  ipcMain.handle('app:list-providers', async () => {
+    return deps.db.raw().prepare(`SELECT * FROM providers ORDER BY createdAt ASC`).all();
+  });
+  // 批量查询供应商用量：同 baseUrl 供应商串行，不同 baseUrl 可并发
+  ipcMain.handle('app:list-provider-usage', async () => {
+    const rows = deps.db.raw().prepare(`SELECT id, apiBaseUrl, apiKey FROM providers WHERE type = 'sub2api' ORDER BY createdAt ASC`).all() as Array<{
+      id: string;
+      apiBaseUrl: string;
+      apiKey: string;
+    }>;
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const baseKey = (row.apiBaseUrl || '').trim().replace(/\/+$/, '');
+      const key = baseKey || row.id;
+      groups.set(key, [...(groups.get(key) || []), row]);
+    }
+
+    const result: Record<string, Awaited<ReturnType<AiService['getProviderUsage']>>> = {};
+    await Promise.all(Array.from(groups.values()).map(async (group) => {
+      for (const provider of group) {
+        result[provider.id] = await deps.ai.getProviderUsage(provider);
+      }
+    }));
+    return result;
+  });
+  // 删除供应商：同时把其下模型的 providerId 置空（模型因有冗余快照仍可用）
+  ipcMain.handle('app:delete-provider', async (_e, providerId: string) => {
+    if (!providerId) return { ok: false as const, error: '缺少 id' };
+    const db = deps.db.raw();
+    const tx = db.transaction(() => {
+      db.prepare(`UPDATE model_configs SET providerId = NULL WHERE providerId = ?`).run(providerId);
+      db.prepare(`DELETE FROM providers WHERE id = ?`).run(providerId);
+    });
+    tx();
+    return { ok: true as const };
   });
   ipcMain.handle('app:save-template', async (_e, template) => {
     const now = new Date().toISOString();
@@ -485,6 +636,7 @@ export function registerIpcHandlers(deps: {
     remark?: string;
     enabled?: number;
     isDefault?: boolean;
+    providerId?: string | null;
     createdAt?: string;
   }) => {
     if (!model || !model.id || !model.name || !model.baseUrl || !model.apiKey || !model.modelId || !model.category) {
@@ -502,8 +654,8 @@ export function registerIpcHandlers(deps: {
     }
 
     deps.db.raw().prepare(`
-      INSERT INTO model_configs (id, name, baseUrl, apiKey, modelId, category, remark, enabled, isDefault, createdAt, updatedAt)
-      VALUES (@id, @name, @baseUrl, @apiKey, @modelId, @category, @remark, @enabled, @isDefault, @createdAt, @updatedAt)
+      INSERT INTO model_configs (id, name, baseUrl, apiKey, modelId, category, remark, enabled, isDefault, providerId, createdAt, updatedAt)
+      VALUES (@id, @name, @baseUrl, @apiKey, @modelId, @category, @remark, @enabled, @isDefault, @providerId, @createdAt, @updatedAt)
       ON CONFLICT(id) DO UPDATE SET
         name=excluded.name,
         baseUrl=excluded.baseUrl,
@@ -513,6 +665,7 @@ export function registerIpcHandlers(deps: {
         remark=excluded.remark,
         enabled=excluded.enabled,
         isDefault=excluded.isDefault,
+        providerId=excluded.providerId,
         updatedAt=excluded.updatedAt
     `).run({
       id: model.id,
@@ -524,6 +677,7 @@ export function registerIpcHandlers(deps: {
       remark: model.remark ?? null,
       enabled: model.enabled ?? 1,
       isDefault: wantDefault,
+      providerId: model.providerId ?? null,
       createdAt: model.createdAt || now,
       updatedAt: now
     });
@@ -552,6 +706,7 @@ export function registerIpcHandlers(deps: {
     baseUrl: string;
     apiKey: string;
     modelId: string;
+    modelConfigId?: string;
     prompt: string;
     imagePath?: string;
     imageGen?: {
@@ -560,9 +715,26 @@ export function registerIpcHandlers(deps: {
       aspectRatio?: string;
     };
   }) => {
-    logger.info('test-model', '发起模型测试', { category: payload?.category, modelId: payload?.modelId });
-    return deps.ai.testModel({
+    const modelRow = payload.modelConfigId
+      ? deps.db.raw().prepare(`
+          SELECT m.id, m.providerId, COALESCE(p.protocol, 'openai') AS protocol
+          FROM model_configs m
+          LEFT JOIN providers p ON p.id = m.providerId
+          WHERE m.id = ?
+        `).get(payload.modelConfigId) as { id: string; providerId?: string | null; protocol?: 'openai' | 'gemini' } | undefined
+      : deps.db.raw().prepare(`
+          SELECT m.id, m.providerId, COALESCE(p.protocol, 'openai') AS protocol
+          FROM model_configs m
+          LEFT JOIN providers p ON p.id = m.providerId
+          WHERE m.modelId = ? AND m.baseUrl = ?
+          LIMIT 1
+        `).get(payload.modelId, payload.baseUrl) as { id: string; providerId?: string | null; protocol?: 'openai' | 'gemini' } | undefined;
+    const protocol = modelRow?.protocol === 'gemini' ? 'gemini' : 'openai';
+
+    logger.info('test-model', '发起模型测试', { category: payload?.category, modelId: payload?.modelId, protocol });
+    const result = await deps.ai.testModel({
       category: payload?.category as any,
+      protocol,
       baseUrl: payload?.baseUrl,
       apiKey: payload?.apiKey,
       modelId: payload?.modelId,
@@ -570,6 +742,23 @@ export function registerIpcHandlers(deps: {
       imagePath: payload?.imagePath,
       imageGen: payload?.imageGen as any
     });
+    if (result.ok && result.kind === 'image' && result.savedPath) {
+      const now = new Date().toISOString();
+      deps.db.raw().prepare(`
+        INSERT INTO test_generations (id, filePath, prompt, modelConfigId, modelId, providerId, params, createdAt)
+        VALUES (@id, @filePath, @prompt, @modelConfigId, @modelId, @providerId, @params, @createdAt)
+      `).run({
+        id: `test_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        filePath: result.savedPath,
+        prompt: payload.prompt || '',
+        modelConfigId: modelRow?.id || payload.modelConfigId || null,
+        modelId: payload.modelId || '',
+        providerId: modelRow?.providerId || null,
+        params: JSON.stringify({ imageGen: payload.imageGen || null, imagePath: payload.imagePath || null }),
+        createdAt: now
+      });
+    }
+    return result;
   });
   ipcMain.handle('app:delete-model', async (_e, modelId: string) => {
     if (!modelId) return { ok: false as const, error: '缺少 id' };
@@ -626,6 +815,60 @@ export function registerIpcHandlers(deps: {
     } catch {
       return { files: [] as string[], dir: outputsDir };
     }
+  });
+
+  ipcMain.handle('app:list-test-generations', async () => {
+    type TestGenerationRow = {
+      id: string;
+      filePath: string;
+      prompt: string;
+      modelConfigId?: string | null;
+      modelId: string;
+      providerId?: string | null;
+      providerName?: string | null;
+      params: string;
+      createdAt: string;
+    };
+    const rows = deps.db.raw().prepare(`
+      SELECT tg.id, tg.filePath, tg.prompt, tg.modelConfigId, tg.modelId, tg.providerId, tg.params, tg.createdAt,
+             p.name AS providerName
+      FROM test_generations tg
+      LEFT JOIN providers p ON p.id = tg.providerId
+      ORDER BY tg.createdAt DESC
+      LIMIT 100
+    `).all() as TestGenerationRow[];
+    const existingRows = rows.filter((row) => fs.existsSync(row.filePath));
+    const knownPaths = new Set(existingRows.map((row) => path.resolve(row.filePath)));
+    const outputsDir = deps.files.getPaths().outputsDir;
+    const fallbackRows: TestGenerationRow[] = [];
+    try {
+      if (fs.existsSync(outputsDir)) {
+        const entries = fs.readdirSync(outputsDir)
+          .filter((name) => name.startsWith('test_'))
+          .filter((name) => /\.(png|jpe?g)$/i.test(name));
+        for (const name of entries) {
+          const filePath = path.join(outputsDir, name);
+          if (knownPaths.has(path.resolve(filePath))) continue;
+          const stat = fs.statSync(filePath);
+          fallbackRows.push({
+            id: `file_${name}`,
+            filePath,
+            prompt: '',
+            modelConfigId: null,
+            modelId: '未知模型',
+            providerId: null,
+            providerName: null,
+            params: '{}',
+            createdAt: stat.birthtime?.toISOString?.() || stat.mtime.toISOString()
+          });
+        }
+      }
+    } catch {
+      /* ignore fallback scan errors */
+    }
+    return [...existingRows, ...fallbackRows]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 100);
   });
 
   // ---------- 通用 settings（key/value）----------

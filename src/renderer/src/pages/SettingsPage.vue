@@ -24,12 +24,18 @@
           <div class="pane-head">
             <div class="pane-head-left">
               <h2 class="pane-title">模型管理</h2>
-              <p class="pane-desc">管理可用于生成、识别与编辑的 AI 模型。</p>
+              <p class="pane-desc">按供应商分组管理，同一供应商下可添加多个模型。</p>
             </div>
-            <button class="primary-btn" :disabled="loading" @click="openCreate">
-              <UIcon name="i-lucide-plus" class="btn-icon" />
-              <span>添加模型</span>
-            </button>
+            <div class="pane-head-actions">
+              <button class="ghost-btn" :disabled="providerUsageLoading || loading" @click="loadProviderUsage">
+                <UIcon name="i-lucide-refresh-cw" class="btn-icon" :class="{ spin: providerUsageLoading }" />
+                <span>刷新余额</span>
+              </button>
+              <button class="primary-btn" :disabled="loading" @click="openProviderModal()">
+                <UIcon name="i-lucide-plus" class="btn-icon" />
+                <span>添加供应商</span>
+              </button>
+            </div>
           </div>
 
           <!-- 加载中 -->
@@ -39,244 +45,331 @@
           </div>
 
           <!-- 空态 -->
-          <div v-else-if="!models.length" class="empty-state">
+          <div v-else-if="!models.length && !providers.length" class="empty-state">
             <UIcon name="i-lucide-cpu" class="empty-icon" />
-            <p class="empty-text">还没有配置任何模型</p>
-            <p class="empty-hint">点击右上角「添加模型」开始</p>
+            <p class="empty-text">还没有配置任何供应商</p>
+            <p class="empty-hint">添加一个供应商，即可在其下添加多个模型</p>
+            <button class="primary-btn" @click="openProviderModal()">
+              <UIcon name="i-lucide-plus" class="btn-icon" />
+              <span>添加供应商</span>
+            </button>
           </div>
 
-          <!-- 模型列表（按分类分组） -->
+          <!-- 模型列表（按供应商分类 → 供应商 → 模型分组） -->
           <template v-else>
-            <section v-for="g in groupedModels" :key="g.value" class="category-group">
-              <div class="group-head">
-                <span class="group-tag" :class="`cat-${g.value}`">{{ g.label }}</span>
-                <span class="group-count">{{ g.items.length }}</span>
+            <section v-for="group in categoryGroups" :key="group.category" class="category-section">
+              <div class="category-section-head">
+                <div class="category-title-row">
+                  <UIcon :name="group.icon" class="category-section-icon" />
+                  <span class="category-section-title">{{ group.label }}</span>
+                  <span class="category-section-count">{{ group.providerCount }} 个供应商 · {{ group.modelCount }} 个模型</span>
+                </div>
               </div>
-              <div class="model-grid">
-                <article v-for="m in g.items" :key="m.id" class="model-card" :class="{ 'is-default': m.isDefault }">
-                  <div class="card-head">
-                    <div class="card-title-row">
-                      <span class="model-name">{{ m.name }}</span>
-                      <span v-if="m.isDefault" class="default-badge" title="该分类默认模型">
-                        <UIcon name="i-lucide-star" />
-                        <span>默认</span>
-                      </span>
-                    </div>
-                    <div class="card-actions">
-                      <button
-                        class="icon-btn"
-                        :class="{ active: !!m.isDefault }"
-                        :title="m.isDefault ? '取消默认' : '设为默认'"
-                        :disabled="defaultingId === m.id"
-                        @click="toggleDefault(m)"
-                      >
-                        <UIcon v-if="defaultingId === m.id" name="i-lucide-loader-circle" class="spin" />
-                        <UIcon v-else name="i-lucide-star" />
-                      </button>
-                      <button class="icon-btn" title="编辑" @click="openEdit(m)">
-                        <UIcon name="i-lucide-pencil" />
-                      </button>
-                      <button class="icon-btn danger" title="删除" :disabled="deletingId === m.id" @click="onDelete(m)">
-                        <UIcon v-if="deletingId === m.id" name="i-lucide-loader-circle" class="spin" />
-                        <UIcon v-else name="i-lucide-trash-2" />
-                      </button>
-                    </div>
-                  </div>
 
-                  <dl class="card-body">
-                    <div class="field-line">
-                      <dt>模型ID</dt>
-                      <dd class="mono">{{ m.modelId }}</dd>
-                    </div>
-                    <div class="field-line">
-                      <dt>BaseUrl</dt>
-                      <dd class="mono ellipsis">{{ m.baseUrl }}</dd>
-                    </div>
-                    <div class="field-line">
-                      <dt>APIKey</dt>
-                      <dd class="mono">{{ maskKey(m.apiKey) }}</dd>
-                    </div>
-                    <div v-if="m.remark" class="field-line">
-                      <dt>备注</dt>
-                      <dd class="remark">{{ m.remark }}</dd>
-                    </div>
-                  </dl>
-                </article>
+              <div class="provider-table-wrap">
+                <table class="provider-table">
+                  <thead>
+                    <tr>
+                      <th>供应商</th>
+                      <th>类型</th>
+                      <th>BaseUrl</th>
+                      <th>模型</th>
+                      <th>今日费用</th>
+                      <th>余额</th>
+                      <th>状态</th>
+                      <th class="action-col">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="p in group.providers" :key="p.id">
+                      <td>
+                        <div class="provider-cell">
+                          <span class="provider-name">{{ p.name }}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span class="provider-type mono ellipsis">{{ p.provider?.type || '—' }}</span>
+                      </td>
+                      <td>
+                        <span class="provider-host mono ellipsis">{{ p.apiBaseUrl }}</span>
+                      </td>
+                      <td>
+                        <div class="provider-models-cell">
+                          <span class="provider-count">{{ p.items.length }}</span>
+                          <div v-if="p.items.length" class="provider-models-preview mono">
+                            <span v-for="m in p.items" :key="m.id" class="model-inline" :class="{ 'is-default': m.isDefault }">
+                              <span class="ellipsis">{{ m.modelId }}</span>
+                              <span v-if="m.isDefault" class="default-badge mini">默认</span>
+                            </span>
+                          </div>
+                          <span v-else class="muted-text">未添加模型</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span class="money-text" :class="{ error: providerUsageOf(p.id)?.ok === false }">
+                          {{ formatProviderTodayCost(p.id) }}
+                        </span>
+                      </td>
+                      <td>
+                        <span class="money-text" :class="{ error: providerUsageOf(p.id)?.ok === false }">
+                          {{ formatProviderBalance(p.id) }}
+                        </span>
+                      </td>
+                      <td>
+                        <span v-if="p.provider?.enabled" class="status-badge status-on">启用</span>
+                        <span v-else-if="p.provider" class="status-badge status-off">停用</span>
+                        <span v-else class="muted-text">未归属</span>
+                      </td>
+                      <td>
+                        <div class="card-actions">
+                          <button v-if="p.provider" class="icon-btn" title="编辑供应商" @click="openProviderModal(p.provider)">
+                            <UIcon name="i-lucide-pencil" />
+                          </button>
+                          <button
+                            v-if="p.provider"
+                            class="icon-btn danger"
+                            title="删除供应商"
+                            :disabled="deletingProviderId === p.id"
+                            @click="onDeleteProvider(p.provider)"
+                          >
+                            <UIcon v-if="deletingProviderId === p.id" name="i-lucide-loader-circle" class="spin" />
+                            <UIcon v-else name="i-lucide-trash-2" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </section>
           </template>
 
-          <!-- 模型测试 -->
-          <section class="test-panel">
-            <div class="test-head">
-              <div class="test-title-row">
-                <UIcon name="i-lucide-flask-conical" class="test-icon" />
-                <div>
-                  <h2 class="test-title">模型测试</h2>
-                  <p class="test-desc">选择一个已配置的模型，输入测试 Prompt，验证连通性与可用性。</p>
+        </div><!-- /content-pane models -->
+
+        <!-- ============ 模型测试 ============ -->
+        <div v-show="activeSection === 'model-test'" class="content-pane">
+          <section class="model-test-mock">
+            <div class="mock-card-fill mock-workbench-panel">
+              <div class="mock-section">
+                <div class="mock-section-head">
+                  <label class="mock-section-title">参考图</label>
+                  <div class="mock-head-actions">
+                    <UButton
+                      icon="i-lucide-upload"
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                      :loading="test.uploading"
+                      @click="pickImage"
+                    >
+                      上传
+                    </UButton>
+                    <UButton
+                      v-if="test.imagePath"
+                      icon="i-lucide-x"
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      square
+                      title="移除参考图"
+                      @click="clearImage"
+                    />
+                  </div>
                 </div>
+                <input
+                  ref="imageInputRef"
+                  type="file"
+                  accept="image/jpeg,image/png"
+                  class="hidden-input"
+                  @change="onImageChange"
+                />
+                <div v-if="referencePreviewUrl" class="mock-reference-preview">
+                  <img :src="referencePreviewUrl" alt="参考图" />
+                  <span v-if="test.imageName" class="mock-reference-name ellipsis">{{ test.imageName }}</span>
+                </div>
+                <div v-else class="mock-empty-box mock-reference-empty">
+                  <UIcon name="i-lucide-image" class="mock-empty-icon" />
+                  <span>{{ test.uploading ? '图片处理中…' : '暂无参考图' }}</span>
+                </div>
+                <p v-if="test.uploadError" class="field-error">{{ test.uploadError }}</p>
+              </div>
+
+              <div class="mock-section">
+                <div class="mock-section-head">
+                  <label class="mock-section-title">提示词</label>
+                </div>
+                <UTextarea
+                  v-model="mockPrompt"
+                  color="neutral"
+                  :rows="7"
+                  placeholder="描述画面主体、风格、构图、光线和用途"
+                  class="mock-textarea"
+                />
+              </div>
+
+              <div class="mock-form-grid mock-form-grid-two">
+                <div class="mock-section">
+                  <label class="mock-section-title">模型</label>
+                  <div class="mock-model-row">
+                    <USelect
+                      v-model="mockModelId"
+                      color="neutral"
+                      :items="mockModelItems"
+                      placeholder="请选择模型"
+                      class="mock-model-select"
+                    />
+                    <UButton
+                      icon="i-lucide-refresh-cw"
+                      color="neutral"
+                      variant="outline"
+                      :loading="loading"
+                      square
+                      title="刷新模型列表"
+                      @click="loadModels"
+                    />
+                  </div>
+                </div>
+
+                <div class="mock-section">
+                  <label class="mock-section-title">生成张数</label>
+                  <UInput
+                    v-model="mockCount"
+                    color="neutral"
+                    type="number"
+                    :min="1"
+                    :max="10"
+                    class="mock-number-input"
+                  />
+                </div>
+              </div>
+
+              <div class="mock-form-grid">
+                <div class="mock-section">
+                  <label class="mock-section-title">宽高比</label>
+                  <USelect
+                    v-model="mockAspectRatio"
+                    color="neutral"
+                    :items="mockAspectItems"
+                    class="mock-model-select"
+                  />
+                </div>
+
+                <div class="mock-section">
+                  <label class="mock-section-title">生成质量</label>
+                  <USelect
+                    v-model="mockQuality"
+                    color="neutral"
+                    :items="mockQualityItems"
+                    class="mock-model-select"
+                  />
+                </div>
+
+                <div class="mock-section">
+                  <label class="mock-section-title">分辨率</label>
+                  <USelect
+                    v-model="mockResolution"
+                    color="neutral"
+                    :items="mockResolutionItems"
+                    class="mock-model-select"
+                  />
+                </div>
+              </div>
+
+              <div class="mock-footer-action">
+                <UButton
+                  icon="i-lucide-sparkles"
+                  color="primary"
+                  size="lg"
+                  block
+                  :loading="test.running"
+                  :disabled="!canRunWorkbench"
+                  class="mock-primary-button"
+                  @click="runWorkbenchGenerate"
+                >
+                  {{ test.running ? '生成中…' : '开始生成' }}
+                </UButton>
               </div>
             </div>
 
-      <div class="test-body">
-        <div class="test-field">
-          <label class="test-label">模型</label>
-          <USelect
-            v-model="test.selectedModelId"
-            color="neutral"
-            :items="testModelItems"
-            placeholder="选择要测试的模型"
-            class="test-select"
-          />
-          <p v-if="selectedTestModel" class="test-hint">
-            分类：{{ categoryLabel(selectedTestModel.category) }} ·
-            {{ imageRequired ? '需要上传测试图片' : '可上传参考图（图生图），不上传则文生图' }}
-          </p>
-        </div>
+            <div class="mock-card-fill mock-result-panel">
+              <div v-if="test.running" class="mock-empty-box mock-result-empty">
+                <UIcon name="i-lucide-loader-circle" class="mock-result-main-icon spin" />
+                <span>正在生成图片…</span>
+              </div>
+              <div v-else-if="test.result?.ok && test.result.kind === 'image'" class="mock-result-preview">
+                <img
+                  :src="`data:${test.result.mimeType || 'image/png'};base64,${test.result.content}`"
+                  alt="生成结果"
+                />
+                <div class="mock-result-actions">
+                  <span>耗时 {{ formatLatency(test.result.latencyMs) }}</span>
+                  <UButton
+                    v-if="test.result.savedPath"
+                    icon="i-lucide-folder-open"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                    @click="revealImage(test.result.savedPath!)"
+                  >
+                    查看文件
+                  </UButton>
+                </div>
+              </div>
+              <div v-else-if="test.result?.ok && test.result.kind === 'text'" class="mock-result-text">
+                <pre>{{ test.result.content }}</pre>
+              </div>
+              <div v-else-if="test.result && !test.result.ok" class="mock-empty-box mock-result-empty mock-result-error">
+                <UIcon name="i-lucide-circle-alert" class="mock-result-main-icon" />
+                <span>{{ test.result.error }}</span>
+              </div>
+              <div v-else-if="selectedTestImage" class="mock-result-preview">
+                <img :src="selectedTestImage.dataUrl" alt="生成记录" />
+                <div class="mock-result-actions">
+                  <span>{{ selectedTestImage.modelId }}{{ selectedTestImage.providerName ? ` · ${selectedTestImage.providerName}` : '' }}</span>
+                  <UButton
+                    icon="i-lucide-folder-open"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                    @click="revealImage(selectedTestImage.path)"
+                  >
+                    查看文件
+                  </UButton>
+                </div>
+              </div>
+              <div v-else class="mock-empty-box mock-result-empty">
+                <div class="mock-result-icons">
+                  <UIcon name="i-lucide-inbox" class="mock-result-sub-icon" />
+                </div>
+                <span>还没有生成图片</span>
+              </div>
 
-        <!-- 测试图片：文本对话必填，图片生成可选（图生图） -->
-        <div v-if="selectedTestModel" class="test-field">
-          <label class="test-label">
-            测试图片
-            <span v-if="imageRequired" class="test-required">*</span>
-            <span v-else class="test-optional">（可选）</span>
-          </label>
-          <div class="image-input-row">
-            <button class="image-pick-btn" :disabled="test.uploading" @click="pickImage">
-              <UIcon name="i-lucide-image-up" />
-              <span>{{ test.uploading ? '处理中…' : '选择图片' }}</span>
-            </button>
-            <input
-              ref="imageInputRef"
-              type="file"
-              accept="image/jpeg,image/png"
-              class="hidden-input"
-              @change="onImageChange"
-            />
-            <span v-if="test.imageName" class="image-name ellipsis">{{ test.imageName }}</span>
-            <button
-              v-if="test.imagePath"
-              class="image-clear-btn"
-              title="移除"
-              @click="clearImage"
-            >
-              <UIcon name="i-lucide-x" />
-            </button>
-          </div>
-          <p v-if="test.uploadError" class="field-error">{{ test.uploadError }}</p>
-        </div>
-
-        <div class="test-field">
-          <label class="test-label">
-            {{ imageRequired ? '指令 / Prompt' : '生成指令 / Prompt' }}
-          </label>
-          <UTextarea
-            v-model="test.prompt"
-            color="neutral"
-            :rows="3"
-            :placeholder="promptPlaceholder"
-            class="test-textarea"
-          />
-        </div>
-
-        <!-- 图片生成专用参数 -->
-        <div v-if="isImageGeneration" class="gen-opts">
-          <div class="gen-field">
-            <label class="test-label">画面质量</label>
-            <div class="seg-row">
-              <button
-                v-for="q in QUALITY_ITEMS"
-                :key="q"
-                class="seg-btn"
-                :class="{ active: gen.quality === q }"
-                @click="gen.quality = q"
-              >
-                {{ QUALITY_LABEL[q] }}
-              </button>
+              <div class="mock-history-strip">
+                <div class="mock-card-head">
+                  <h3 class="mock-section-title">生成记录</h3>
+                  <UBadge color="neutral" variant="soft">{{ testImages.length }}</UBadge>
+                </div>
+                <div class="mock-history-scroll">
+                  <button
+                    v-for="image in testImages"
+                    :key="image.path"
+                    type="button"
+                    class="mock-history-tile"
+                    :class="{ active: selectedTestImage?.path === image.path }"
+                    :title="image.prompt"
+                    @click="selectedTestImage = image"
+                  >
+                    <img :src="image.dataUrl" :alt="image.name" />
+                  </button>
+                  <div v-if="!testImages.length" class="mock-history-tile mock-history-tile-empty">
+                    <UIcon name="i-lucide-history" class="mock-empty-icon" />
+                    <span>暂无生成记录</span>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-
-          <div class="gen-field">
-            <label class="test-label">分辨率档位</label>
-            <div class="seg-row">
-              <button
-                v-for="r in RESOLUTION_ITEMS"
-                :key="r"
-                class="seg-btn"
-                :class="{ active: gen.resolution === r }"
-                @click="gen.resolution = r"
-              >
-                {{ r.toUpperCase() }}
-              </button>
-            </div>
-          </div>
-
-          <div class="gen-field">
-            <label class="test-label">比例</label>
-            <USelect
-              v-model="gen.aspectRatio"
-              color="neutral"
-              :items="aspectRatioItems"
-              class="test-select"
-            />
-          </div>
-
-          <p class="gen-size-preview">输出尺寸：{{ computedSize || '请选择分辨率与比例' }}</p>
-        </div>
-
-        <div class="test-actions">
-          <button
-            class="folder-open-btn"
-            :title="`查看结果文件夹：${outputsDirPath}`"
-            @click="openOutputsDir"
-          >
-            <UIcon name="i-lucide-folder-open" />
-            <span>查看结果</span>
-          </button>
-          <button
-            class="test-btn"
-            :disabled="!canRunTest"
-            @click="runTest"
-          >
-            <UIcon v-if="test.running" name="i-lucide-loader-circle" class="spin" />
-            <UIcon v-else name="i-lucide-play" />
-            <span>{{ test.running ? '测试中…' : '开始测试' }}</span>
-          </button>
-        </div>
-
-        <div v-if="test.result" class="test-result" :class="test.result.ok ? 'result-ok' : 'result-fail'">
-          <div class="result-meta">
-            <UIcon
-              :name="test.result.ok ? 'i-lucide-check-circle-2' : 'i-lucide-x-circle'"
-              class="result-state-icon"
-            />
-            <span v-if="test.result.ok" class="result-state-text">
-              测试成功 · 耗时 {{ formatLatency(test.result.latencyMs) }}
-            </span>
-            <span v-else class="result-state-text">测试失败</span>
-            <button
-              v-if="test.result.ok && test.result.kind === 'image' && test.result.savedPath"
-              class="result-download"
-              title="打开所在位置"
-              @click="revealImage(test.result.savedPath!)"
-            >
-              <UIcon name="i-lucide-folder-open" />
-              <span>查看文件</span>
-            </button>
-          </div>
-          <pre v-if="test.result.ok && test.result.kind === 'text'" class="result-content">{{ test.result.content }}</pre>
-          <div v-else-if="test.result.ok && test.result.kind === 'image'" class="result-image-wrap">
-            <img
-              :src="`data:${test.result.mimeType || 'image/png'};base64,${test.result.content}`"
-              alt="生成结果"
-              class="result-image"
-            />
-          </div>
-          <pre v-else class="result-content">{{ test.result.error }}</pre>
-        </div>
-      </div>
-    </section>
-        </div><!-- /content-pane models -->
+          </section>
+        </div><!-- /content-pane model-test -->
 
         <!-- ============ 通用设置 ============ -->
         <div v-show="activeSection === 'general'" class="content-pane">
@@ -468,66 +561,137 @@
       </div><!-- /settings-content -->
     </div><!-- /settings-body -->
 
-    <!-- 新增 / 编辑 弹窗 -->
-    <UModal v-model:open="modalOpen" title="模型配置" :ui="{ content: 'max-w-lg' }">
+    <!-- 供应商弹窗（添加/编辑供应商共用，内含模型管理） -->
+    <UModal v-model:open="providerModalOpen" :title="editingProviderId ? '编辑供应商' : '添加供应商'" :ui="{ content: 'max-w-lg' }">
       <template #body>
-        <form class="model-form" @submit.prevent="onSubmit">
+        <form class="model-form" @submit.prevent="onProviderSubmit">
           <div class="field">
             <label class="field-label">名称 <span class="required-mark">*</span></label>
-            <UInput v-model="form.name" color="neutral" placeholder="例如：GPT-4o" class="w-full" />
-            <p v-if="errors.name" class="field-error">{{ errors.name }}</p>
+            <UInput v-model="providerForm.name" color="neutral" placeholder="例如：OpenAI" class="w-full" />
+            <p v-if="providerErrors.name" class="field-error">{{ providerErrors.name }}</p>
           </div>
 
           <div class="field">
             <label class="field-label">BaseUrl <span class="required-mark">*</span></label>
-            <UInput v-model="form.baseUrl" color="neutral" placeholder="https://api.example.com/v1" class="w-full" />
-            <p v-if="errors.baseUrl" class="field-error">{{ errors.baseUrl }}</p>
+            <UInput v-model="providerForm.apiBaseUrl" color="neutral" placeholder="https://api.example.com/v1" class="w-full" />
+            <p v-if="providerErrors.apiBaseUrl" class="field-error">{{ providerErrors.apiBaseUrl }}</p>
+          </div>
+
+          <div class="field">
+            <label class="field-label">协议类型 <span class="required-mark">*</span></label>
+            <USelect
+              v-model="providerForm.protocol"
+              color="neutral"
+              :items="protocolItems"
+              placeholder="选择协议类型"
+              class="w-full"
+            />
+            <p v-if="providerErrors.protocol" class="field-error">{{ providerErrors.protocol }}</p>
+          </div>
+
+          <div class="field">
+            <label class="field-label">供应商类型</label>
+            <UInput v-model="providerForm.type" color="neutral" placeholder="例如：sub2api" class="w-full" />
           </div>
 
           <div class="field">
             <label class="field-label">APIKey <span class="required-mark">*</span></label>
-            <UInput v-model="form.apiKey" color="neutral" type="password" placeholder="sk-..." class="w-full" />
-            <p v-if="errors.apiKey" class="field-error">{{ errors.apiKey }}</p>
-          </div>
-
-          <div class="field">
-            <label class="field-label">模型ID <span class="required-mark">*</span></label>
-            <UInput v-model="form.modelId" color="neutral" placeholder="gpt-4o" class="w-full" />
-            <p v-if="errors.modelId" class="field-error">{{ errors.modelId }}</p>
+            <div class="secret-input-wrap">
+              <UInput
+                v-model="providerForm.apiKey"
+                color="neutral"
+                :type="showProviderApiKey ? 'text' : 'password'"
+                placeholder="sk-..."
+                class="w-full secret-input"
+              />
+              <button
+                type="button"
+                class="secret-toggle"
+                :title="showProviderApiKey ? '隐藏 APIKey' : '查看 APIKey'"
+                @click="showProviderApiKey = !showProviderApiKey"
+              >
+                <UIcon :name="showProviderApiKey ? 'i-lucide-eye-off' : 'i-lucide-eye'" />
+              </button>
+            </div>
+            <p v-if="providerErrors.apiKey" class="field-error">{{ providerErrors.apiKey }}</p>
           </div>
 
           <div class="field">
             <label class="field-label">分类 <span class="required-mark">*</span></label>
             <USelect
-              v-model="form.category"
+              v-model="providerForm.category"
               color="neutral"
               :items="categoryItems"
-              placeholder="选择模型分类"
+              placeholder="选择供应商分类"
               class="w-full"
             />
-            <p v-if="errors.category" class="field-error">{{ errors.category }}</p>
+            <p v-if="providerErrors.category" class="field-error">{{ providerErrors.category }}</p>
           </div>
 
-          <div class="field field-switch">
-            <label class="field-label">设为该分类的默认模型</label>
-            <p class="field-switch-hint">每个分类仅一个默认模型，开启会自动取消同分类其它默认。</p>
-            <USwitch v-model="form.isDefault" color="primary" />
+          <p v-if="providerFormError" class="form-error">{{ providerFormError }}</p>
+
+          <!-- 当前供应商下的模型管理（草稿，随供应商一次性提交） -->
+          <div class="provider-models-in-modal">
+            <div class="provider-list-title">
+              该供应商下的模型
+              <span class="provider-models-count">{{ providerDraftModels.length }}</span>
+            </div>
+
+            <!-- 添加模型行 -->
+            <div class="add-model-row">
+              <UInput
+                v-model="quickModel.modelId"
+                color="neutral"
+                placeholder="模型ID，如 gpt-4o"
+                class="add-model-input"
+                @keyup.enter.prevent="addQuickModel"
+              />
+              <UButton
+                type="button"
+                icon="i-lucide-plus"
+                color="primary"
+                variant="soft"
+                size="md"
+                square
+                title="添加模型"
+                :disabled="!quickModel.modelId.trim()"
+                @click="addQuickModel"
+              />
+            </div>
+
+            <!-- 模型列表 -->
+            <div v-for="m in providerDraftModels" :key="m.id" class="provider-model-item">
+              <span class="pmi-model mono ellipsis">{{ m.modelId }}</span>
+              <span v-if="m.isDefault" class="default-badge small"><UIcon name="i-lucide-star" /><span>默认</span></span>
+              <button
+                type="button"
+                class="icon-btn"
+                :class="{ active: !!m.isDefault }"
+                :title="m.isDefault ? '已是默认模型' : '设为默认模型'"
+                @click.stop="setDraftDefaultModel(m.id)"
+              >
+                <UIcon name="i-lucide-star" />
+              </button>
+              <button
+                type="button"
+                class="icon-btn danger"
+                title="移除模型"
+                @click.stop="removeDraftModel(m.id)"
+              >
+                <UIcon name="i-lucide-trash-2" />
+              </button>
+            </div>
+            <p v-if="!providerDraftModels.length" class="empty-mini">还没有模型，在上方添加</p>
           </div>
 
-          <div class="field">
-            <label class="field-label">备注 <span class="field-hint">非必填</span></label>
-            <UTextarea v-model="form.remark" color="neutral" placeholder="可选，给这个模型加一点说明" :rows="3" class="w-full" />
-          </div>
-
-          <p v-if="formError" class="form-error">{{ formError }}</p>
         </form>
       </template>
 
       <template #footer>
         <div class="modal-footer">
-          <UButton color="neutral" variant="ghost" :disabled="submitting" @click="modalOpen = false">取消</UButton>
-          <UButton color="primary" :loading="submitting" @click="onSubmit">
-            {{ editingId ? '保存修改' : '添加' }}
+          <UButton color="neutral" variant="ghost" :disabled="providerSubmitting" @click="providerModalOpen = false">关闭</UButton>
+          <UButton color="primary" :loading="providerSubmitting" @click="onProviderSubmit">
+            {{ editingProviderId ? '保存修改' : '添加' }}
           </UButton>
         </div>
       </template>
@@ -537,25 +701,75 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import type { ModelCategory, ModelConfig } from '../types/window';
+import type { ModelCategory, ModelConfig, Provider, ProviderProtocol } from '../types/window';
 
-type SelectItem = { label: string; value: ModelCategory };
+type SelectItem<T extends string> = { label: string; value: T };
 
-const CATEGORY_ITEMS: SelectItem[] = [
+const CATEGORY_ITEMS: SelectItem<ModelCategory>[] = [
   { label: '文本对话', value: 'image-recognition' },
   { label: '图片生成', value: 'image-generation' }
 ];
 
+const PROTOCOL_ITEMS: SelectItem<ProviderProtocol>[] = [
+  { label: 'openai', value: 'openai' },
+  { label: 'gemini', value: 'gemini' }
+];
+
 const categoryItems = CATEGORY_ITEMS;
+const protocolItems = PROTOCOL_ITEMS;
 
 /* ---------- 设置页分区 ---------- */
-type SettingsSection = 'models' | 'general' | 'about';
+type SettingsSection = 'models' | 'model-test' | 'general' | 'about';
 const SECTIONS: { value: SettingsSection; label: string; icon: string }[] = [
   { value: 'models', label: '模型管理', icon: 'i-lucide-cpu' },
+  { value: 'model-test', label: '模型测试', icon: 'i-lucide-flask-conical' },
   { value: 'general', label: '通用设置', icon: 'i-lucide-settings-2' },
   { value: 'about', label: '关于', icon: 'i-lucide-info' }
 ];
 const activeSection = ref<SettingsSection>('models');
+
+const mockPrompt = ref('');
+type MockAspectRatio = '1:1' | '3:2' | '2:3' | '4:3' | '3:4' | '16:9' | '9:16' | 'auto';
+type MockQuality = 'low' | 'medium' | 'high';
+type MockResolution = '1k' | '2k' | '4k';
+const mockAspectRatio = ref<MockAspectRatio>('1:1');
+const mockQuality = ref<MockQuality>('medium');
+const mockResolution = ref<MockResolution>('2k');
+const mockCount = ref(1);
+const mockModelId = ref('');
+const referencePreviewUrl = ref<string | null>(null);
+type TestImageRecord = {
+  id: string;
+  name: string;
+  path: string;
+  dataUrl: string;
+  prompt: string;
+  modelId: string;
+  providerName?: string | null;
+  createdAt: string;
+};
+const testImages = ref<TestImageRecord[]>([]);
+const selectedTestImage = ref<TestImageRecord | null>(null);
+const mockAspectItems: { label: string; value: MockAspectRatio }[] = [
+  { label: '1:1', value: '1:1' },
+  { label: '3:2', value: '3:2' },
+  { label: '2:3', value: '2:3' },
+  { label: '4:3', value: '4:3' },
+  { label: '3:4', value: '3:4' },
+  { label: '16:9', value: '16:9' },
+  { label: '9:16', value: '9:16' },
+  { label: '自动', value: 'auto' }
+];
+const mockQualityItems: { label: string; value: MockQuality }[] = [
+  { label: '低', value: 'low' },
+  { label: '中', value: 'medium' },
+  { label: '高', value: 'high' }
+];
+const mockResolutionItems: { label: string; value: MockResolution }[] = [
+  { label: '1K', value: '1k' },
+  { label: '2K', value: '2k' },
+  { label: '4K', value: '4k' }
+];
 
 /* ============ 通用设置 ============ */
 
@@ -896,30 +1110,403 @@ function maskKey(key: string): string {
   return `${key.slice(0, 4)}••••${key.slice(-4)}`;
 }
 
-/** 格式化耗时：<1min 显示 ms；≥1min 显示「X分Y秒」 */
+/** 格式化耗时：统一显示为分钟 */
 function formatLatency(ms: number): string {
-  if (ms < 60_000) return `${ms}ms`;
-  const totalSec = Math.round(ms / 1000);
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return s > 0 ? `${m}分${s}秒` : `${m}分钟`;
+  return `${(ms / 60_000).toFixed(2)}分钟`;
 }
 
 const models = ref<ModelConfig[]>([]);
+const providers = ref<Provider[]>([]);
+type ProviderUsage = Awaited<ReturnType<typeof window.portraitbase.listProviderUsage>>[string];
+const providerUsageMap = ref<Record<string, ProviderUsage>>({});
+const providerUsageLoading = ref(false);
 const loading = ref(false);
 const deletingId = ref<string | null>(null);
 const defaultingId = ref<string | null>(null);
+const collapsedProviders = ref<Set<string>>(new Set());
+
+async function loadProviderUsage() {
+  providerUsageLoading.value = true;
+  providerUsageMap.value = {};
+  try {
+    providerUsageMap.value = await window.portraitbase.listProviderUsage();
+  } catch (err) {
+    console.error('[SettingsPage] listProviderUsage 失败：', err);
+  } finally {
+    providerUsageLoading.value = false;
+  }
+}
 
 async function loadModels() {
   loading.value = true;
   try {
-    models.value = await window.portraitbase.listModels();
+    const [list, provs] = await Promise.all([
+      window.portraitbase.listModels(),
+      window.portraitbase.listProviders()
+    ]);
+    models.value = list;
+    providers.value = provs;
+    if (!mockModelId.value || !list.some((m) => m.id === mockModelId.value)) {
+      mockModelId.value = list.find((m) => m.category === 'image-generation' && m.enabled !== 0)?.id || '';
+    }
   } finally {
     loading.value = false;
   }
 }
 
+function providerUsageOf(providerId: string): ProviderUsage | undefined {
+  return providerUsageMap.value[providerId];
+}
+
+function formatMoney(value: number, unit: string): string {
+  const symbol = unit === 'USD' ? '$' : `${unit} `;
+  return `${symbol}${value.toFixed(4)}`;
+}
+
+function isSub2ApiProvider(providerId: string): boolean {
+  return providers.value.find((p) => p.id === providerId)?.type === 'sub2api';
+}
+
+function formatProviderTodayCost(providerId: string): string {
+  if (!isSub2ApiProvider(providerId)) return '—';
+  const usage = providerUsageOf(providerId);
+  if (!usage) return providerUsageLoading.value ? '查询中…' : '—';
+  if (!usage.ok) return '查询失败';
+  return formatMoney(usage.todayCost, usage.unit);
+}
+
+function formatProviderBalance(providerId: string): string {
+  if (!isSub2ApiProvider(providerId)) return '—';
+  const usage = providerUsageOf(providerId);
+  if (!usage) return providerUsageLoading.value ? '查询中…' : '—';
+  if (!usage.ok) return '查询失败';
+  return formatMoney(usage.balance, usage.unit);
+}
+
 onMounted(loadModels);
+
+/* ---------- 供应商分类分组 ---------- */
+type ProviderGroup = {
+  id: string;
+  name: string;
+  apiBaseUrl: string;
+  category: ModelCategory;
+  items: ModelConfig[];
+  isVirtual: boolean;
+  provider?: Provider;
+};
+
+type CategoryGroup = {
+  category: ModelCategory;
+  label: string;
+  icon: string;
+  providers: ProviderGroup[];
+  providerCount: number;
+  modelCount: number;
+};
+
+const CATEGORY_ICON: Record<ModelCategory, string> = {
+  'image-generation': 'i-lucide-image-plus',
+  'image-recognition': 'i-lucide-message-square-text'
+};
+
+const categoryGroups = computed<CategoryGroup[]>(() => {
+  const providerIds = new Set(providers.value.map((p) => p.id));
+  const providerGroups: ProviderGroup[] = providers.value.map((p) => ({
+    id: p.id,
+    name: p.name,
+    apiBaseUrl: p.apiBaseUrl,
+    category: p.category,
+    items: models.value.filter((m) => m.providerId === p.id),
+    isVirtual: false,
+    provider: p
+  }));
+
+  const ungroupedByCategory = new Map<ModelCategory, ModelConfig[]>();
+  for (const m of models.value.filter((m) => !m.providerId || !providerIds.has(m.providerId))) {
+    const list = ungroupedByCategory.get(m.category) ?? [];
+    list.push(m);
+    ungroupedByCategory.set(m.category, list);
+  }
+  for (const [category, items] of ungroupedByCategory) {
+    providerGroups.push({
+      id: `__ungrouped_${category}__`,
+      name: '未归属供应商',
+      apiBaseUrl: '旧版模型配置或供应商已删除',
+      category,
+      items,
+      isVirtual: true
+    });
+  }
+
+  return CATEGORY_ITEMS.map((categoryItem) => {
+    const groupedProviders = providerGroups.filter((p) => p.category === categoryItem.value);
+    return {
+      category: categoryItem.value,
+      label: categoryItem.label,
+      icon: CATEGORY_ICON[categoryItem.value],
+      providers: groupedProviders,
+      providerCount: groupedProviders.filter((p) => !p.isVirtual).length,
+      modelCount: groupedProviders.reduce((sum, p) => sum + p.items.length, 0)
+    };
+  }).filter((group) => group.providers.length > 0);
+});
+
+function toggleProvider(id: string) {
+  const next = new Set(collapsedProviders.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  collapsedProviders.value = next;
+}
+
+/* ---------- 供应商管理 ---------- */
+const providerModalOpen = ref(false);
+const providerSubmitting = ref(false);
+const showProviderApiKey = ref(false);
+const editingProviderId = ref<string | null>(null);
+const deletingProviderId = ref<string | null>(null);
+const providerFormError = ref<string | null>(null);
+
+const providerForm = reactive({
+  name: '',
+  apiBaseUrl: '',
+  protocol: 'openai' as ProviderProtocol,
+  type: '',
+  apiKey: '',
+  category: 'image-generation' as ModelCategory
+});
+const providerErrors = reactive<Record<string, string>>({
+  name: '',
+  apiBaseUrl: '',
+  protocol: '',
+  apiKey: '',
+  category: ''
+});
+
+type ProviderModelDraft = {
+  id: string;
+  modelId: string;
+  remark?: string;
+  isDefault?: boolean;
+  createdAt?: string;
+};
+
+const providerDraftModels = ref<ProviderModelDraft[]>([]);
+
+function resetProviderForm() {
+  providerForm.name = '';
+  providerForm.apiBaseUrl = '';
+  providerForm.protocol = 'openai';
+  providerForm.type = '';
+  providerForm.apiKey = '';
+  providerForm.category = 'image-generation';
+  providerDraftModels.value = [];
+  showProviderApiKey.value = false;
+  editingProviderId.value = null;
+  providerFormError.value = null;
+  quickModel.modelId = '';
+  Object.keys(providerErrors).forEach((k) => (providerErrors[k] = ''));
+}
+
+function openProviderModal(p?: Provider) {
+  resetProviderForm();
+  if (p) {
+    editingProviderId.value = p.id;
+    providerForm.name = p.name;
+    providerForm.apiBaseUrl = p.apiBaseUrl;
+    providerForm.protocol = p.protocol || 'openai';
+    providerForm.type = p.type || '';
+    providerForm.apiKey = p.apiKey;
+    providerForm.category = p.category;
+    providerDraftModels.value = models.value
+      .filter((m) => m.providerId === p.id)
+      .map((m) => ({
+        id: m.id,
+        modelId: m.modelId,
+        remark: m.remark ?? undefined,
+        isDefault: !!m.isDefault,
+        createdAt: m.createdAt
+      }));
+  }
+  providerModalOpen.value = true;
+}
+
+/** 供应商弹窗内快速添加模型（草稿，不立即落库） */
+const quickModel = reactive<{ modelId: string }>({
+  modelId: ''
+});
+
+function addQuickModel() {
+  const modelId = quickModel.modelId.trim();
+  if (!modelId) return;
+  if (providerDraftModels.value.some((m) => m.modelId === modelId)) {
+    providerFormError.value = '该模型已在列表中';
+    return;
+  }
+  providerDraftModels.value = [
+    ...providerDraftModels.value,
+    {
+      id: `mc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      modelId
+    }
+  ];
+  quickModel.modelId = '';
+  providerFormError.value = null;
+}
+
+function normalizedProviderDraftModels(): ProviderModelDraft[] {
+  const drafts = providerDraftModels.value
+    .map((m) => ({ ...m, modelId: m.modelId.trim() }))
+    .filter((m) => !!m.modelId);
+  const pendingModelId = quickModel.modelId.trim();
+  if (pendingModelId && !drafts.some((m) => m.modelId === pendingModelId)) {
+    drafts.push({
+      id: `mc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      modelId: pendingModelId
+    });
+  }
+  return drafts;
+}
+
+function removeDraftModel(id: string) {
+  providerDraftModels.value = providerDraftModels.value.filter((m) => m.id !== id);
+}
+
+function setDraftDefaultModel(id: string) {
+  providerDraftModels.value = providerDraftModels.value.map((m) => ({
+    ...m,
+    isDefault: m.id === id
+  }));
+}
+
+function genProviderId(): string {
+  return `prov_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function saveProviderWithFallback(payload: {
+  provider: {
+    id: string;
+    name: string;
+    protocol: ProviderProtocol;
+    apiBaseUrl: string;
+    apiKey: string;
+    category: ModelCategory;
+    type: string;
+    enabled: number;
+    priority: number;
+    createdAt?: string;
+  };
+  models: ProviderModelDraft[];
+}) {
+  const api = window.portraitbase;
+  if (typeof api.saveProviderWithModels === 'function') {
+    try {
+      return await api.saveProviderWithModels(payload);
+    } catch (err) {
+      console.warn('[SettingsPage] saveProviderWithModels 不可用，降级为分步保存：', err);
+    }
+  }
+
+  const providerRes = await api.saveProvider(payload.provider);
+  if (!providerRes.ok) return { ok: false, error: '供应商保存失败' };
+
+  const keepIds = new Set(payload.models.map((m) => m.id));
+  const staleModels = models.value.filter((m) => m.providerId === payload.provider.id && !keepIds.has(m.id));
+  for (const m of staleModels) {
+    const res = await api.deleteModel(m.id);
+    if (!res.ok) return { ok: false, error: res.error || `删除旧模型「${m.modelId}」失败` };
+  }
+
+  for (const m of payload.models) {
+    if (!m.modelId.trim()) continue;
+    const res = await api.saveModel({
+      id: m.id,
+      name: m.modelId,
+      baseUrl: payload.provider.apiBaseUrl,
+      apiKey: payload.provider.apiKey,
+      modelId: m.modelId,
+      category: payload.provider.category,
+      remark: m.remark,
+      enabled: 1,
+      isDefault: !!m.isDefault,
+      providerId: payload.provider.id,
+      createdAt: m.createdAt
+    });
+    if (!res.ok) return res;
+  }
+
+  return { ok: true };
+}
+
+async function onProviderSubmit() {
+  if (providerSubmitting.value) return;
+  providerFormError.value = null;
+  providerErrors.name = providerForm.name.trim() ? '' : '请输入名称';
+  providerErrors.apiBaseUrl = providerForm.apiBaseUrl.trim() ? '' : '请输入 BaseUrl';
+  providerErrors.protocol = providerForm.protocol ? '' : '请选择协议类型';
+  providerErrors.apiKey = providerForm.apiKey.trim() ? '' : '请输入 APIKey';
+  providerErrors.category = providerForm.category ? '' : '请选择分类';
+  if (
+    providerErrors.name ||
+    providerErrors.apiBaseUrl ||
+    providerErrors.protocol ||
+    providerErrors.apiKey ||
+    providerErrors.category
+  ) return;
+
+  providerSubmitting.value = true;
+  try {
+    const existing = editingProviderId.value
+      ? providers.value.find((p) => p.id === editingProviderId.value)
+      : undefined;
+    const submittedId = editingProviderId.value || genProviderId();
+    const submittedModels = normalizedProviderDraftModels();
+    const res = await saveProviderWithFallback({
+      provider: {
+        id: submittedId,
+        name: providerForm.name.trim(),
+        protocol: providerForm.protocol,
+        apiBaseUrl: providerForm.apiBaseUrl.trim(),
+        apiKey: providerForm.apiKey.trim(),
+        category: providerForm.category,
+        type: providerForm.type.trim(),
+        enabled: 1,
+        priority: 1,
+        createdAt: existing?.createdAt
+      },
+      models: submittedModels
+    });
+    if (!res.ok) {
+      providerFormError.value = res.error || '保存失败';
+      return;
+    }
+    providerModalOpen.value = false;
+    resetProviderForm();
+    await loadModels();
+  } catch (err) {
+    console.error('[SettingsPage] 供应商保存失败：', err);
+    providerFormError.value = err instanceof Error ? `保存失败：${err.message}` : '保存失败，请重试。';
+  } finally {
+    providerSubmitting.value = false;
+  }
+}
+
+async function onDeleteProvider(p: Provider) {
+  if (deletingProviderId.value) return;
+  const cnt = models.value.filter((m) => m.providerId === p.id).length;
+  const msg = cnt > 0
+    ? `供应商「${p.name}」下有 ${cnt} 个模型，删除后这些模型将变为未归属（仍可用）。确认删除？`
+    : `确认删除供应商「${p.name}」？`;
+  if (!window.confirm(msg)) return;
+  deletingProviderId.value = p.id;
+  try {
+    await window.portraitbase.deleteProvider(p.id);
+    await loadModels();
+    if (editingProviderId.value === p.id) resetProviderForm();
+  } finally {
+    deletingProviderId.value = null;
+  }
+}
 
 /* ---------- 测试结果目录 ---------- */
 const outputsDirPath = ref('');
@@ -927,11 +1514,34 @@ const hasTestImages = ref(false);
 
 async function refreshTestImages() {
   try {
-    const res = await window.portraitbase.listTestImages();
-    outputsDirPath.value = res.dir || '';
-    hasTestImages.value = res.files.length > 0;
-  } catch {
-    /* ignore */
+    const [dirRes, rows] = await Promise.all([
+      window.portraitbase.listTestImages(),
+      window.portraitbase.listTestGenerations()
+    ]);
+    outputsDirPath.value = dirRes.dir || '';
+    hasTestImages.value = rows.length > 0;
+    const records = await Promise.all(
+      rows.map(async (row) => {
+        const data = await window.portraitbase.readFileData(row.filePath);
+        if (!data.ok) return null;
+        return {
+          id: row.id,
+          name: row.filePath.split(/[\\/]/).pop() || row.filePath,
+          path: row.filePath,
+          dataUrl: data.dataUrl,
+          prompt: row.prompt,
+          modelId: row.modelId,
+          providerName: row.providerName,
+          createdAt: row.createdAt
+        } satisfies TestImageRecord;
+      })
+    );
+    testImages.value = records.filter((item): item is TestImageRecord => !!item);
+    if (!selectedTestImage.value && testImages.value.length) {
+      selectedTestImage.value = testImages.value[0];
+    }
+  } catch (err) {
+    console.error('[SettingsPage] 加载测试生成记录失败：', err);
   }
 }
 onMounted(refreshTestImages);
@@ -962,114 +1572,17 @@ async function openOutputsDir() {
   }
 }
 
-/* ---------- 表单 / 弹窗 ---------- */
-const modalOpen = ref(false);
-const submitting = ref(false);
-const editingId = ref<string | null>(null);
-const formError = ref<string | null>(null);
-
-const form = reactive({
-  name: '',
-  baseUrl: '',
-  apiKey: '',
-  modelId: '',
-  category: '' as ModelCategory | '',
-  remark: '',
-  isDefault: false
-});
-
-const errors = reactive<Record<string, string>>({
-  name: '',
-  baseUrl: '',
-  apiKey: '',
-  modelId: '',
-  category: ''
-});
-
-function resetForm() {
-  form.name = '';
-  form.baseUrl = '';
-  form.apiKey = '';
-  form.modelId = '';
-  form.category = '';
-  form.remark = '';
-  form.isDefault = false;
-  editingId.value = null;
-  formError.value = null;
-  Object.keys(errors).forEach((k) => (errors[k] = ''));
-}
-
-function openCreate() {
-  resetForm();
-  modalOpen.value = true;
-}
-
-function openEdit(m: ModelConfig) {
-  resetForm();
-  editingId.value = m.id;
-  form.name = m.name;
-  form.baseUrl = m.baseUrl;
-  form.apiKey = m.apiKey;
-  form.modelId = m.modelId;
-  form.category = m.category;
-  form.remark = m.remark ?? '';
-  form.isDefault = !!m.isDefault;
-  modalOpen.value = true;
-}
-
-function validate(): boolean {
-  errors.name = form.name.trim() ? '' : '请输入名称';
-  errors.baseUrl = form.baseUrl.trim() ? '' : '请输入 BaseUrl';
-  errors.apiKey = form.apiKey.trim() ? '' : '请输入 APIKey';
-  errors.modelId = form.modelId.trim() ? '' : '请输入模型ID';
-  errors.category = form.category ? '' : '请选择分类';
-  return !errors.name && !errors.baseUrl && !errors.apiKey && !errors.modelId && !errors.category;
-}
-
-function genId(): string {
-  // 简单的唯一 id：时间戳 + 随机
-  return `mc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-}
-
-async function onSubmit() {
-  if (submitting.value) return;
-  formError.value = null;
-  if (!validate()) return;
-
-  submitting.value = true;
-  try {
-    const existing = editingId.value
-      ? models.value.find((m) => m.id === editingId.value)
-      : undefined;
-    const res = await window.portraitbase.saveModel({
-      id: editingId.value || genId(),
-      name: form.name.trim(),
-      baseUrl: form.baseUrl.trim(),
-      apiKey: form.apiKey.trim(),
-      modelId: form.modelId.trim(),
-      category: form.category as ModelCategory,
-      remark: form.remark.trim() || undefined,
-      isDefault: form.isDefault,
-      createdAt: existing?.createdAt
-    });
-    if (!res.ok) {
-      formError.value = res.error || '保存失败';
-      return;
-    }
-    modalOpen.value = false;
-    await loadModels();
-  } catch (err) {
-    console.error('[SettingsPage] saveModel 失败：', err);
-    formError.value =
-      '保存失败：主进程通道未就绪，请完全重启应用（npm run dev）后再试。';
-  } finally {
-    submitting.value = false;
-  }
+/* ---------- 模型卡片：编辑入口（打开所属供应商弹窗） ---------- */
+/** 点模型卡片的「编辑」：定位其所属供应商并打开供应商弹窗 */
+function openProviderModalForModel(m: ModelConfig) {
+  const p = providers.value.find((x) => x.id === m.providerId);
+  if (p) openProviderModal(p);
+  else openProviderModal();
 }
 
 async function onDelete(m: ModelConfig) {
   if (deletingId.value) return;
-  if (!window.confirm(`确认删除模型「${m.name}」？`)) return;
+  if (!window.confirm(`确认删除模型「${m.modelId}」？`)) return;
   deletingId.value = m.id;
   try {
     await window.portraitbase.deleteModel(m.id);
@@ -1082,6 +1595,8 @@ async function onDelete(m: ModelConfig) {
 /* ---------- 默认模型切换 ---------- */
 async function toggleDefault(m: ModelConfig) {
   if (defaultingId.value) return;
+  const provider = providers.value.find((p) => p.id === m.providerId);
+  const category = provider?.category || m.category;
   defaultingId.value = m.id;
   try {
     if (m.isDefault) {
@@ -1092,13 +1607,14 @@ async function toggleDefault(m: ModelConfig) {
         baseUrl: m.baseUrl,
         apiKey: m.apiKey,
         modelId: m.modelId,
-        category: m.category,
+        category,
         remark: m.remark ?? undefined,
         isDefault: false,
+        providerId: m.providerId ?? null,
         createdAt: m.createdAt
       });
     } else {
-      await window.portraitbase.setDefaultModel({ id: m.id, category: m.category });
+      await window.portraitbase.setDefaultModel({ id: m.id, category });
     }
     await loadModels();
   } finally {
@@ -1118,6 +1634,7 @@ type TestOkResult = {
   latencyMs: number;
 };
 type TestState = {
+  selectedProviderId: string;
   selectedModelId: string;
   prompt: string;
   running: boolean;
@@ -1129,6 +1646,7 @@ type TestState = {
 };
 
 const test = reactive<TestState>({
+  selectedProviderId: '',
   selectedModelId: '',
   prompt: '',
   running: false,
@@ -1141,23 +1659,57 @@ const test = reactive<TestState>({
 
 const imageInputRef = ref<HTMLInputElement | null>(null);
 
-const testModelItems = computed(() =>
-  models.value.map((m) => ({
-    label: `${m.name}（${m.modelId}）`,
-    value: m.id
-  }))
+/** 测试面板：供应商下拉选项 */
+const providerSelectItems = computed(() =>
+  providers.value
+    .filter((p) => models.value.some((m) => m.providerId === p.id))
+    .map((p) => ({ label: p.name, value: p.id }))
 );
 
-const groupedModels = computed(() => {
-  return CATEGORY_ITEMS.map((c) => ({
-    label: c.label,
-    value: c.value,
-    items: models.value.filter((m) => m.category === c.value)
-  })).filter((g) => g.items.length > 0);
+/** 测试面板：选中供应商下的模型下拉选项（级联） */
+const testModelItems = computed(() => {
+  if (!test.selectedProviderId) return [];
+  return models.value
+    .filter((m) => m.providerId === test.selectedProviderId)
+    .map((m) => ({ label: `${m.name}（${m.modelId}）`, value: m.id }));
 });
+
+const mockModelItems = computed(() => {
+  const imageModels = models.value
+    .filter((m) => m.category === 'image-generation' && m.enabled !== 0)
+    .map((m) => {
+      const providerName = providers.value.find((p) => p.id === m.providerId)?.name || '未归属供应商';
+      return { label: `${m.modelId}（${providerName}）`, value: m.id };
+    });
+  if (imageModels.length) return imageModels;
+  return [{ label: '请选择模型', value: 'placeholder', disabled: true }];
+});
+
+const selectedWorkbenchModel = computed(
+  () => models.value.find((m) => m.id === mockModelId.value) || null
+);
+
+const canRunWorkbench = computed(() => {
+  const count = Number(mockCount.value);
+  return !test.running && !test.uploading && !!selectedWorkbenchModel.value && !!mockPrompt.value.trim() && count >= 1;
+});
+
+/** 切换供应商时清空已选模型 */
+function onTestProviderChange() {
+  test.selectedModelId = '';
+  test.result = null;
+}
 
 const selectedTestModel = computed(
   () => models.value.find((m) => m.id === test.selectedModelId) || null
+);
+
+const selectedTestProvider = computed(
+  () => providers.value.find((p) => p.id === test.selectedProviderId) || null
+);
+
+const selectedTestCategory = computed<ModelCategory | null>(
+  () => selectedTestProvider.value?.category ?? null
 );
 
 /** 该分类是否必须上传图片（文本对话必填；图片生成可选，作图生图参考） */
@@ -1165,9 +1717,9 @@ function needsImage(category: ModelCategory): boolean {
   return category === 'image-recognition';
 }
 
-/** 选中的模型是否必须有图片 */
+/** 选中的供应商分类是否必须有图片 */
 const imageRequired = computed(
-  () => !!selectedTestModel.value && needsImage(selectedTestModel.value.category)
+  () => !!selectedTestCategory.value && needsImage(selectedTestCategory.value)
 );
 
 /* ---------- 图片生成参数 ---------- */
@@ -1204,7 +1756,7 @@ const gen = reactive<{
 const aspectRatioItems = ASPECT_RATIO_ITEMS.map((r) => ({ label: r, value: r }));
 
 const isImageGeneration = computed(
-  () => selectedTestModel.value?.category === 'image-generation'
+  () => selectedTestCategory.value === 'image-generation'
 );
 
 const computedSize = computed(() => {
@@ -1226,9 +1778,9 @@ const computedSize = computed(() => {
 });
 
 const promptPlaceholder = computed(() => {
-  const m = selectedTestModel.value;
-  if (!m) return '请先选择模型';
-  switch (m.category) {
+  const category = selectedTestCategory.value;
+  if (!category) return '请先选择供应商和模型';
+  switch (category) {
     case 'image-recognition':
       return '例如：请描述这张图片的内容，或告诉我图中的职业';
     case 'image-generation':
@@ -1247,6 +1799,15 @@ function pickImage() {
   imageInputRef.value?.click();
 }
 
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 async function onImageChange(e: Event) {
   const input = e.target as HTMLInputElement;
   const f = input.files?.[0];
@@ -1260,12 +1821,18 @@ async function onImageChange(e: Event) {
   }
   test.imagePath = null;
   test.imageName = null;
+  referencePreviewUrl.value = null;
 
   // 校验
   const validate = await validateImage(f);
   if (!validate.ok) {
     test.uploadError = validate.error;
     return;
+  }
+  try {
+    referencePreviewUrl.value = await fileToDataUrl(f);
+  } catch {
+    referencePreviewUrl.value = null;
   }
 
   // 压缩
@@ -1319,6 +1886,7 @@ async function clearImage() {
   test.imagePath = null;
   test.imageName = null;
   test.uploadError = null;
+  referencePreviewUrl.value = null;
 }
 
 async function runTest() {
@@ -1326,6 +1894,11 @@ async function runTest() {
   const model = selectedTestModel.value;
   if (!model) {
     test.result = { ok: false, error: '请选择要测试的模型' };
+    return;
+  }
+  const category = selectedTestCategory.value;
+  if (!category) {
+    test.result = { ok: false, error: '请选择供应商' };
     return;
   }
   const prompt = test.prompt.trim();
@@ -1342,13 +1915,14 @@ async function runTest() {
   test.result = null;
   try {
     test.result = await window.portraitbase.testModel({
-      category: model.category,
+      category,
       baseUrl: model.baseUrl,
       apiKey: model.apiKey,
       modelId: model.modelId,
+      modelConfigId: model.id,
       prompt,
       imagePath: test.imagePath || undefined,
-      imageGen: model.category === 'image-generation'
+      imageGen: category === 'image-generation'
         ? {
             quality: gen.quality,
             resolution: gen.resolution,
@@ -1365,6 +1939,61 @@ async function runTest() {
     test.result = {
       ok: false,
       error: '测试失败：主进程通道未就绪，请完全重启应用（npm run dev）后再试。'
+    };
+  } finally {
+    test.running = false;
+  }
+}
+
+async function runWorkbenchGenerate() {
+  if (test.running) return;
+  const model = selectedWorkbenchModel.value;
+  if (!model) {
+    test.result = { ok: false, error: '请选择要测试的模型' };
+    return;
+  }
+  const prompt = mockPrompt.value.trim();
+  if (!prompt) {
+    test.result = { ok: false, error: '请输入提示词' };
+    return;
+  }
+
+  const count = Math.max(1, Math.min(10, Math.round(Number(mockCount.value) || 1)));
+  mockCount.value = count;
+  test.running = true;
+  test.result = null;
+  selectedTestImage.value = null;
+
+  try {
+    for (let index = 0; index < count; index += 1) {
+      const aspectRatio = mockAspectRatio.value === 'auto' ? undefined : mockAspectRatio.value;
+      test.result = await window.portraitbase.testModel({
+        category: 'image-generation',
+        baseUrl: model.baseUrl,
+        apiKey: model.apiKey,
+        modelId: model.modelId,
+        modelConfigId: model.id,
+        prompt,
+        imagePath: test.imagePath || undefined,
+        imageGen: {
+          quality: mockQuality.value,
+          resolution: mockResolution.value,
+          ...(aspectRatio ? { aspectRatio } : {})
+        }
+      });
+      if (!test.result.ok) break;
+    }
+    if (test.result?.ok && test.result.kind === 'image') {
+      await refreshTestImages();
+      if (test.result.savedPath) {
+        selectedTestImage.value = testImages.value.find((item) => item.path === test.result?.savedPath) || null;
+      }
+    }
+  } catch (err) {
+    console.error('[SettingsPage] workbench generate 失败：', err);
+    test.result = {
+      ok: false,
+      error: err instanceof Error ? `生成失败：${err.message}` : '生成失败，请重试。'
     };
   } finally {
     test.running = false;
@@ -1840,26 +2469,137 @@ async function revealImage(filePath: string) {
 }
 
 /* 列表 */
-.category-group {
-  margin-bottom: var(--space-xl);
+.category-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
 }
 
-.category-group:last-of-type {
-  margin-bottom: var(--space-lg);
+.category-section + .category-section {
+  margin-top: var(--space-lg);
 }
 
-.group-head {
+.category-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.category-title-row {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
-  margin-bottom: var(--space-md);
+  min-width: 0;
+}
+
+.category-section-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--color-accent-light);
+}
+
+.category-section-title {
+  flex: none;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.category-section-count {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+}
+
+.provider-group {
+  margin-bottom: var(--space-sm);
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.provider-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px var(--space-md);
+  background: var(--color-bg-input);
+  cursor: pointer;
+  user-select: none;
+  border-bottom: 1px solid var(--color-border-default);
+  transition: background 0.15s;
+}
+
+.provider-head:hover {
+  background: var(--color-bg-elevated, rgba(255, 255, 255, 0.06));
+}
+
+.provider-group.collapsed .provider-head {
+  border-bottom: 0;
+}
+
+.provider-chev {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text-hint);
+  transition: transform 0.2s ease;
+}
+
+.provider-chev.rotated {
+  transform: rotate(-90deg);
+}
+
+.provider-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--color-accent-light);
+}
+
+.provider-name {
+  flex: none;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.provider-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+}
+
+.provider-count {
+  flex: none;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.provider-edit {
+  flex: none;
+}
+
+.provider-body {
+  padding: var(--space-sm) var(--space-md);
 }
 
 .group-tag {
-  height: 24px;
-  padding: 0 var(--space-md);
+  height: 22px;
+  padding: 0 var(--space-sm);
   border-radius: var(--radius-full);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-xs);
   font-weight: var(--font-weight-medium);
   display: inline-flex;
   align-items: center;
@@ -1877,30 +2617,305 @@ async function revealImage(filePath: string) {
   color: var(--color-success);
 }
 
-.group-count {
+/* 顶部操作按钮组 */
+.pane-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.ghost-btn {
+  flex: none;
+  height: 36px;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.ghost-btn:hover:not(:disabled) {
+  border-color: var(--color-accent-primary);
+  color: var(--color-accent-light);
+}
+
+.ghost-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 供应商弹窗内已有列表 */
+.provider-list-in-modal {
+  margin-top: var(--space-md);
+  border-top: 1px solid var(--color-border-default);
+  padding-top: var(--space-md);
+}
+
+.provider-list-title {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+  margin-bottom: var(--space-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.provider-models-count {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-input);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+}
+
+/* 供应商弹窗内：当前供应商的模型管理 */
+.provider-models-in-modal {
+  margin-top: var(--space-md);
+  border-top: 1px solid var(--color-border-default);
+  padding-top: var(--space-md);
+}
+
+.add-model-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: var(--space-sm);
+}
+
+.add-model-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+
+
+.provider-model-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-input);
+  margin-bottom: 4px;
+}
+
+.pmi-model {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+
+.default-badge.small {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+.default-badge.small :deep(svg) {
+  width: 10px;
+  height: 10px;
+}
+
+.empty-mini {
+  margin: 0;
+  padding: var(--space-sm);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+  text-align: center;
+}
+
+.provider-list-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-default);
+  margin-bottom: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.provider-list-item:hover {
+  background: var(--color-bg-input);
+}
+
+.provider-list-item.active {
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-bg);
+}
+
+.pli-name {
+  flex: none;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+
+.pli-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--font-size-xs);
   color: var(--color-text-hint);
 }
 
-.model-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: var(--space-md);
-}
-
-.model-card {
+.provider-table-wrap {
+  overflow: hidden;
   background: var(--color-bg-card);
   border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-lg);
-  padding: var(--space-lg);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-md);
+  border-radius: var(--radius-md);
 }
 
-.model-card.is-default {
-  border-color: rgba(16, 185, 129, 0.45);
-  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.2);
+.provider-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--font-size-xs);
+}
+
+.provider-table th,
+.provider-table td {
+  min-height: 32px;
+  padding: 6px var(--space-sm);
+  border-bottom: 1px solid var(--color-border-subtle);
+  vertical-align: middle;
+  text-align: left;
+}
+
+.provider-table th {
+  height: 28px;
+  color: var(--color-text-label);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.provider-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.provider-table tbody tr:hover {
+  background: var(--color-bg-input);
+}
+
+.provider-table th:nth-child(1),
+.provider-table td:nth-child(1) {
+  width: 13%;
+}
+
+.provider-table th:nth-child(2),
+.provider-table td:nth-child(2) {
+  width: 70px;
+}
+
+.provider-table th:nth-child(3),
+.provider-table td:nth-child(3) {
+  width: 22%;
+}
+
+.provider-table th:nth-child(4),
+.provider-table td:nth-child(4) {
+  width: 26%;
+}
+
+.provider-table th:nth-child(5),
+.provider-table td:nth-child(5),
+.provider-table th:nth-child(6),
+.provider-table td:nth-child(6) {
+  width: 82px;
+}
+
+.provider-table th:nth-child(7),
+.provider-table td:nth-child(7) {
+  width: 60px;
+}
+
+.provider-table .action-col,
+.provider-table td:last-child {
+  width: 64px;
+  text-align: right;
+}
+
+.provider-table td:last-child .card-actions {
+  justify-content: flex-end;
+}
+
+.provider-cell,
+.provider-models-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.provider-type {
+  color: var(--color-text-secondary);
+}
+
+.provider-models-preview {
+  min-width: 0;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--color-text-secondary);
+}
+
+.model-inline {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 18px;
+}
+
+.model-inline.is-default {
+  color: var(--color-text-primary);
+}
+
+.default-badge.mini {
+  height: 16px;
+  margin-left: 3px;
+  padding: 0 5px;
+  font-size: 10px;
+  vertical-align: 1px;
+}
+
+.money-text {
+  color: var(--color-text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--font-size-xs);
+}
+
+.money-text.error {
+  color: var(--color-error);
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  font-size: 10px;
+  font-weight: var(--font-weight-medium);
+}
+
+.status-on {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--color-success);
+}
+
+.status-off {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--color-alert);
 }
 
 .default-badge {
@@ -1908,10 +2923,10 @@ async function revealImage(filePath: string) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 22px;
-  padding: 0 var(--space-sm);
+  height: 18px;
+  padding: 0 6px;
   border-radius: var(--radius-full);
-  font-size: var(--font-size-xs);
+  font-size: 10px;
   font-weight: var(--font-weight-medium);
   background: rgba(16, 185, 129, 0.15);
   color: var(--color-success);
@@ -1919,42 +2934,42 @@ async function revealImage(filePath: string) {
 
 .default-badge :deep(svg),
 .default-badge :deep(.iconify) {
-  width: 12px;
-  height: 12px;
-}
-
-.card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-md);
-}
-
-.card-title-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  min-width: 0;
+  width: 10px;
+  height: 10px;
 }
 
 .model-name {
-  font-size: var(--font-size-base);
-  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.model-remark {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--color-text-hint);
+  font-size: var(--font-size-xs);
+  vertical-align: middle;
+}
+
+.muted-text {
+  color: var(--color-text-disabled);
+  font-size: var(--font-size-xs);
+}
+
 .card-actions {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   flex: none;
 }
 
 .icon-btn {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-sm);
   border: 0;
   background: transparent;
@@ -1968,8 +2983,8 @@ async function revealImage(filePath: string) {
 
 .icon-btn :deep(svg),
 .icon-btn :deep(.iconify) {
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
 }
 
 .icon-btn:hover {
@@ -2071,6 +3086,43 @@ async function revealImage(filePath: string) {
   color: var(--color-text-hint);
 }
 
+.secret-input-wrap {
+  position: relative;
+}
+
+.secret-input :deep(input) {
+  padding-right: 38px;
+}
+
+.secret-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-hint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.secret-toggle:hover {
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+}
+
+.secret-toggle :deep(svg),
+.secret-toggle :deep(.iconify) {
+  width: 14px;
+  height: 14px;
+}
+
 .field-error {
   margin: 0;
   font-size: var(--font-size-xs);
@@ -2092,29 +3144,330 @@ async function revealImage(filePath: string) {
   gap: var(--space-sm);
 }
 
-/* 表单：默认开关 */
-.field-switch {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-md);
-  flex-wrap: wrap;
-}
-
-.field-switch .field-label {
-  flex: none;
-}
-
-.field-switch-hint {
-  flex: 1 1 100%;
-  margin: 0;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-hint);
-}
-
 .required-mark {
   color: var(--color-error);
   margin-left: 2px;
+}
+
+/* 模型测试静态工作台 */
+.model-test-mock {
+  display: grid;
+  grid-template-columns: minmax(420px, 560px) minmax(420px, 1fr);
+  gap: var(--space-lg);
+  min-height: calc(100vh - var(--topbar-h) - var(--space-xl) * 2);
+}
+
+.mock-workbench-panel,
+.mock-result-panel {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.mock-card-fill {
+  min-width: 0;
+}
+
+.mock-card-head,
+.mock-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.mock-card-title,
+.mock-page-title {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.mock-card-title {
+  font-size: var(--font-size-lg);
+  line-height: var(--line-height-lg);
+}
+
+.mock-page-title {
+  font-size: var(--font-size-2xl);
+  line-height: var(--line-height-2xl);
+}
+
+.mock-card-desc {
+  margin: var(--space-xs) 0 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-sm);
+}
+
+.mock-toolbar,
+.mock-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.mock-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.mock-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+
+.mock-form-grid-two {
+  grid-template-columns: minmax(0, 3fr) minmax(120px, 2fr);
+}
+
+.mock-section-title {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-base);
+}
+
+.mock-textarea,
+.mock-model-select,
+.mock-number-input {
+  width: 100%;
+}
+
+.mock-model-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.mock-model-row .mock-model-select {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.mock-model-row .mock-model-select :deep(button) {
+  width: 100%;
+}
+
+.mock-empty-box {
+  border: 1px dashed var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-panel);
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.mock-history-empty {
+  flex: 1 1 auto;
+  min-height: 220px;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.mock-reference-empty {
+  min-height: 120px;
+  gap: var(--space-sm);
+}
+
+.mock-reference-preview {
+  position: relative;
+  min-height: 160px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-panel);
+  overflow: hidden;
+}
+
+.mock-reference-preview img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+}
+
+.mock-reference-name {
+  position: absolute;
+  left: var(--space-sm);
+  right: var(--space-sm);
+  bottom: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: var(--font-size-xs);
+}
+
+.mock-result-empty {
+  flex: 1 1 auto;
+  min-height: 520px;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.mock-empty-icon {
+  width: 24px;
+  height: 24px;
+  color: var(--color-text-hint);
+}
+
+.mock-result-icons {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-lg);
+  color: var(--color-text-hint);
+}
+
+.mock-result-main-icon {
+  width: 48px;
+  height: 48px;
+}
+
+.mock-result-sub-icon {
+  width: 56px;
+  height: 56px;
+  opacity: 0.45;
+}
+
+.mock-result-preview,
+.mock-result-text {
+  flex: 1 1 auto;
+  min-height: 520px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-panel);
+  overflow: hidden;
+}
+
+.mock-result-preview {
+  display: flex;
+  flex-direction: column;
+}
+
+.mock-result-preview img {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+}
+
+.mock-result-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-top: 1px solid var(--color-border-default);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.mock-result-text pre {
+  margin: 0;
+  padding: var(--space-md);
+  max-height: 520px;
+  overflow: auto;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mock-result-error {
+  border-color: rgba(239, 68, 68, 0.36);
+  color: var(--color-error);
+}
+
+.mock-help-text {
+  margin: 0;
+  color: var(--color-text-hint);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-sm);
+}
+
+.mock-history-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--color-border-default);
+}
+
+.mock-history-scroll {
+  display: flex;
+  gap: var(--space-sm);
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: var(--space-xs);
+}
+
+.mock-history-tile {
+  flex: 0 0 132px;
+  height: 96px;
+  border: 1px dashed var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--space-xs);
+  font-size: var(--font-size-sm);
+  padding: 0;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.mock-history-tile.active {
+  border-color: var(--color-accent-primary);
+}
+
+.mock-history-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mock-history-tile-empty {
+  flex-direction: column;
+}
+
+.mock-footer-action {
+  margin-top: auto;
+}
+
+.mock-primary-button {
+  min-height: 44px;
+}
+
+@media (max-width: 1120px) {
+  .model-test-mock {
+    grid-template-columns: 1fr;
+  }
+
+  .mock-result-empty {
+    min-height: 360px;
+  }
+}
+
+@media (max-width: 720px) {
+  .mock-form-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* 模型测试面板 */

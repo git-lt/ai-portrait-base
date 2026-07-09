@@ -4,6 +4,10 @@ contextBridge.exposeInMainWorld('portraitbase', {
   getPaths: () => ipcRenderer.invoke('app:get-paths'),
   listConfig: () => ipcRenderer.invoke('app:list-config'),
   saveProvider: (provider: unknown) => ipcRenderer.invoke('app:save-provider', provider),
+  saveProviderWithModels: (payload: unknown) => ipcRenderer.invoke('app:save-provider-with-models', payload),
+  listProviders: () => ipcRenderer.invoke('app:list-providers'),
+  listProviderUsage: () => ipcRenderer.invoke('app:list-provider-usage'),
+  deleteProvider: (providerId: string) => ipcRenderer.invoke('app:delete-provider', providerId),
   saveTemplate: (template: unknown) => ipcRenderer.invoke('app:save-template', template),
   importImage: (filePath: string) => ipcRenderer.invoke('app:import-image', filePath),
   uploadImage: (payload: { bytes: Uint8Array; fileName: string; mimeType: string; width?: number; height?: number }) =>
@@ -23,6 +27,7 @@ contextBridge.exposeInMainWorld('portraitbase', {
   revealFile: (filePath: string) => ipcRenderer.invoke('app:reveal-file', filePath),
   openFolder: (folderPath: string) => ipcRenderer.invoke('app:open-folder', folderPath),
   listTestImages: () => ipcRenderer.invoke('app:list-test-images'),
+  listTestGenerations: () => ipcRenderer.invoke('app:list-test-generations'),
   listModels: () => ipcRenderer.invoke('app:list-models'),
   saveModel: (model: unknown) => ipcRenderer.invoke('app:save-model', model),
   setDefaultModel: (payload: { id: string; category: string }) =>
@@ -33,6 +38,7 @@ contextBridge.exposeInMainWorld('portraitbase', {
     baseUrl: string;
     apiKey: string;
     modelId: string;
+    modelConfigId?: string;
     prompt: string;
     imagePath?: string;
     imageGen?: { quality?: string; resolution?: string; aspectRatio?: string };

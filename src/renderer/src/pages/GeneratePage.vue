@@ -158,6 +158,10 @@
           <!-- 已完成的结果卡片 -->
           <div v-for="item in results" :key="item.path" class="result-item" :class="{ 'is-base': item.path === basePhotoPath }">
             <img :src="item.dataUrl" class="result-image" alt="生成结果" />
+            <!-- 删除操作：右上角悬浮按钮 -->
+            <button class="result-delete-btn" title="删除结果" @click.stop="deleteResult(item)">
+              <DeleteIcon class="result-delete-icon" />
+            </button>
             <!-- 已设为底片：右上角徽标 -->
             <span v-if="item.path === basePhotoPath" class="base-badge">底片</span>
             <!-- 底部渐变遮罩 + 设为底片操作 -->
@@ -231,7 +235,13 @@
       </section>
 
       <section class="group">
-        <div class="group-title">提示词</div>
+        <div class="group-title prompt-group-title">
+          <span>提示词</span>
+          <button class="prompt-edit-btn" @click="openPromptModal">
+            <UIcon name="i-lucide-pencil" class="edit-icon" />
+            <span>编辑默认模板</span>
+          </button>
+        </div>
         <textarea
           v-model="prompt"
           class="prompt-input"
@@ -247,6 +257,59 @@
 
       <div class="foot-note">AI 自动识别人脸 · 智能抠图换底</div>
     </aside>
+
+    <!-- 提示词模板编辑弹窗：证件照默认模板（含占位符） + 预处理提示词 -->
+    <UModal v-model:open="promptModalOpen" title="提示词模板设置" :ui="{ content: 'max-w-2xl' }">
+      <template #body>
+        <div class="modal-prompt-body">
+          <div class="modal-prompt-section">
+            <label class="modal-label">证件照默认模板</label>
+            <span class="placeholder-hint">
+              支持占位符：<code>{{ PLACEHOLDER_COLOR }}</code> /
+              <code>{{ PLACEHOLDER_SIZE }}</code> /
+              <code>{{ PLACEHOLDER_OUTFIT }}</code>
+            </span>
+            <textarea
+              v-model="modalCertificateTemplate"
+              class="prompt-input modal-prompt-input"
+              rows="7"
+              placeholder="证件照生成提示词模板，背景/尺寸/着装变化时会替换占位符并填入下方输入框"
+            ></textarea>
+          </div>
+
+          <div class="modal-prompt-section">
+            <label class="modal-label">预处理提示词</label>
+            <span class="placeholder-hint">上传照片后自动调用的 AI 优化提示词，纯文本无占位符</span>
+            <textarea
+              v-model="modalPrefetchPrompt"
+              class="prompt-input modal-prompt-input"
+              rows="9"
+              placeholder="清晰化 + 皮肤肤色优化 + 全身转半身 + 3:4 竖图"
+            ></textarea>
+          </div>
+
+          <div v-if="modalError" class="modal-error">
+            <TipsIcon class="badge-icon" />
+            <span>{{ modalError }}</span>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="modal-footer">
+          <UButton color="neutral" variant="ghost" :disabled="modalSaving" @click="resetModalToDefault">
+            恢复默认
+          </UButton>
+          <div class="modal-footer-right">
+            <UButton color="neutral" variant="ghost" :disabled="modalSaving" @click="promptModalOpen = false">
+              取消
+            </UButton>
+            <UButton color="primary" :loading="modalSaving" @click="savePromptModal">
+              保存
+            </UButton>
+          </div>
+        </div>
+      </template>
+    </UModal>
   </section>
 </template>
 
@@ -254,6 +317,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   CheckCircleFilledIcon,
+  DeleteIcon,
   DownloadIcon,
   RefreshIcon,
   StarIcon,
@@ -262,8 +326,8 @@ import {
 import { compressImage, validateImage } from '../utils/imageCompress';
 import BeforeAfterSlider from '../components/BeforeAfterSlider.vue';
 
-// 证件照默认提示词模板，{{...}} 为占位符，由表单选择填充
-const DEFAULT_PROMPT = [
+// 证件照默认提示词模板（权威默认 + 「恢复默认」源头），{{...}} 为占位符，由表单选择填充
+const DEFAULT_CERTIFICATE_PROMPT_TEMPLATE = [
   '参考照片，使用人物真实面部作为身份来源，必须保留人物真实脸型、肤色、五官、眼睛、鼻子、嘴唇、发型、头型和自然气质，不要改变人物身份，不要美颜过度，不要变成另一个人。',
   '将照片优化为干净、专业、真实的中国证件照风格：',
   '人物正面朝向镜头，双眼直视前方，表情自然中性，嘴巴自然闭合，头部端正，不歪头，不低头，不仰头。',
@@ -271,6 +335,32 @@ const DEFAULT_PROMPT = [
   '背景必须纯净、平整、无纹理、无杂物。背景颜色：{{用户选择的颜色}}。',
   '尺寸：{{用户选择尺寸}}，着装：{{用户选择的着装}}。'
 ].join('');
+
+// 预处理默认提示词（清晰化 + 皮肤肤色优化 + 全身转半身 + 3:4 竖图），与主进程兜底保持一致
+const DEFAULT_PREFETCH_PROMPT = [
+  '严格保持与原图完全一致的面部解剖结构、人物身份特征。',
+  '保留原始表情、视线、姿势，不允许任何偏差。',
+  '服装、头发与背景元素的结构和设计必须完全不变，仅优化人物皮肤质感与肤色。',
+  '以自然真实的方式恢复细节层次。增强发丝、睫毛、织物纹理、缝线与材质边缘，同时避免引入任何风格化效果。',
+  '证件照布光标准：重新布光为柔和、均匀的正面漫射光，消除生硬阴影与高对比高光；光照强度适中，面部明暗过渡自然，不改变形体结构；对比度适中，保留皮肤与画面层次，仅提升清晰度并扩展动态范围。',
+  '人物皮肤优化（影楼级标准）：实施轻微磨皮，保留真实毛孔纹理，避免塑料感或过度光滑；去除所有明显瑕疵，包括湿疹、口水印、小疤痕、痘印与皮肤不均，呈现干净自然的肌肤质感。',
+  '肤色统一与色温矫正：去除偏黄、偏红色调，矫正影棚灯光色温偏差，让面部、颈部、手臂、腿部肤色均匀一致、过渡自然。',
+  '适度提亮：整体明度提升控制在一档以内，适合打印输出，高光不过曝、暗部不死黑，保留皮肤与画面层次。',
+  '去除所有颗粒噪点与压缩伪影，应用受控锐化与高频细节重建。',
+  '整张图像中的面部特征必须保持一致，解剖结构连贯，边缘干净稳定。',
+  '负面约束：禁止形变、面部漂移、修改手部、透视扭曲、添加文字或图形、虚构细节、风格化渲染、过度磨皮、塑料感皮肤、肤色发黄发红、高光过曝。',
+  '最终输出必须呈现为与参考图人物身份完全一致的真实照片级超分辨率增强效果，仅在清晰度、锐度、分辨率与皮肤肤色质感上得到提升。',
+  '将画面裁剪为半身像，比例严格 3:4 竖图，头部位于上方，保留肩部以上至胸部。'
+].join('');
+
+// settings 表持久化 key
+const SETTING_KEY_CERTIFICATE = 'certificatePromptTemplate';
+const SETTING_KEY_PREFETCH = 'prefetchPrompt';
+
+// 占位符字面量（避免在模板里写 {{...}} 字符串导致 Vue 解析冲突）
+const PLACEHOLDER_COLOR = '{{用户选择的颜色}}';
+const PLACEHOLDER_SIZE = '{{用户选择尺寸}}';
+const PLACEHOLDER_OUTFIT = '{{用户选择的着装}}';
 
 // 背景色键 → 自然语言描述
 const BACKGROUND_DESC: Record<string, string> = {
@@ -332,12 +422,17 @@ const replaceInputRef = ref<HTMLInputElement | null>(null);
 const sizePreset = ref<'一寸' | '二寸'>('一寸');
 const backgroundColor = ref<'white' | 'blue' | 'red'>('white');
 
-// 用当前表单选择生成完整默认提示词（背景/尺寸/着装变量已填充）
+// 提示词模板源（可被用户编辑并持久化到 settings 表）；初始为权威默认值
+const certificatePromptTemplate = ref(DEFAULT_CERTIFICATE_PROMPT_TEMPLATE);
+const prefetchPrompt = ref(DEFAULT_PREFETCH_PROMPT);
+
+// 用当前表单选择 + 当前模板生成完整默认提示词（占位符替换）
 function buildDefaultPrompt(): string {
   const colorText = BACKGROUND_DESC[backgroundColor.value] || '纯白色 (#FFFFFF)';
   const sizeText = SIZE_DESC[sizePreset.value] || '一寸 (25×35mm)';
   const outfitTextValue = outfitText.value || '保持原有着装';
-  return DEFAULT_PROMPT
+  const tpl = certificatePromptTemplate.value.trim() || DEFAULT_CERTIFICATE_PROMPT_TEMPLATE;
+  return tpl
     .replace('{{用户选择的颜色}}', colorText)
     .replace('{{用户选择尺寸}}', sizeText)
     .replace('{{用户选择的着装}}', outfitTextValue);
@@ -355,7 +450,7 @@ watch([backgroundColor, sizePreset, outfitText], () => {
 type TaskState = 'idle' | 'running' | 'succeeded' | 'failed';
 const taskState = ref<TaskState>('idle');
 const taskId = ref<string | null>(null);
-type ResultItem = { path: string; dataUrl: string };
+type ResultItem = { id: string; path: string; dataUrl: string };
 const results = ref<ResultItem[]>([]);
 // 全局唯一底片路径（持久化在 settings 表，key=basePhotoPath）
 const basePhotoPath = ref<string | null>(null);
@@ -495,7 +590,11 @@ async function runPrefetch(inputPath: string) {
       category: 'prefetch',
       templateId: 'prefetch-enhance',
       inputPath,
-      params: { resolution: '1k', quality: 'medium' }
+      params: {
+        resolution: '2k',
+        quality: 'high',
+        prefetchPrompt: prefetchPrompt.value
+      }
     })) as { id?: string; status?: string };
 
     if (!created?.id) {
@@ -612,8 +711,8 @@ async function runTask() {
     inputPath,
     params: {
       prompt: prompt.value,
-      resolution: '1k',
-      quality: 'medium'
+      resolution: '2k',
+      quality: 'high'
     }
   })) as { id?: string; status?: string };
 
@@ -652,7 +751,7 @@ async function pollOnce() {
       if (task.outputPath && !results.value.some((r) => r.path === task.outputPath)) {
         const data = await window.portraitbase.readFileData(task.outputPath);
         if (data.ok) {
-          results.value.push({ path: task.outputPath, dataUrl: data.dataUrl });
+          results.value.push({ id: task.id, path: task.outputPath, dataUrl: data.dataUrl });
         }
       }
       stopPolling();
@@ -684,6 +783,28 @@ async function revealLast() {
   if (last) await window.portraitbase.revealFile(last.path);
 }
 
+async function deleteResult(item: ResultItem) {
+  if (!confirm('确定删除这张生成结果吗？删除后将同时移除历史记录与本地文件。')) return;
+  const res = await window.portraitbase.deleteHistoryTask(item.id);
+  if (!res.ok) {
+    alert(res.error || '删除失败');
+    return;
+  }
+
+  const idx = results.value.findIndex((entry) => entry.id === item.id);
+  if (idx >= 0) results.value.splice(idx, 1);
+
+  if (basePhotoPath.value === item.path) {
+    basePhotoPath.value = null;
+    try {
+      await window.portraitbase.setSetting({ key: 'basePhotoPath', value: '' });
+    } catch (err) {
+      console.warn('[GeneratePage] 清除底片设置失败：', err);
+      alert('结果已删除，但清除底片设置失败，请稍后在页面中重新设置底片。');
+    }
+  }
+}
+
 // 进入页面时读取历史已完成的证件照任务，填充到生成结果列表
 async function loadHistoryResults() {
   try {
@@ -702,7 +823,7 @@ async function loadHistoryResults() {
     for (const t of done) {
       const data = await window.portraitbase.readFileData(t.outputPath!);
       if (data.ok && !results.value.some((r) => r.path === t.outputPath)) {
-        results.value.push({ path: t.outputPath!, dataUrl: data.dataUrl });
+        results.value.push({ id: t.id, path: t.outputPath!, dataUrl: data.dataUrl });
       }
     }
   } catch (err) {
@@ -731,9 +852,71 @@ async function toggleBase(path: string) {
   }
 }
 
+// 进入页面时读取已保存的提示词模板（settings 表），覆盖默认值并重算 prompt
+async function loadPromptTemplates() {
+  try {
+    const [certVal, preVal] = await Promise.all([
+      window.portraitbase.getSetting(SETTING_KEY_CERTIFICATE),
+      window.portraitbase.getSetting(SETTING_KEY_PREFETCH)
+    ]);
+    if (certVal && certVal.trim()) certificatePromptTemplate.value = certVal;
+    if (preVal && preVal.trim()) prefetchPrompt.value = preVal;
+    // 模板可能被覆盖，重算下方 prompt 输入框（占位符替换）
+    prompt.value = buildDefaultPrompt();
+  } catch (err) {
+    console.warn('[GeneratePage] 读取提示词模板失败：', err);
+  }
+}
+
+// ---- 提示词模板编辑弹窗 ----
+const promptModalOpen = ref(false);
+const modalSaving = ref(false);
+const modalError = ref<string | null>(null);
+// 弹窗内编辑用局部 ref，取消不污染主状态
+const modalCertificateTemplate = ref('');
+const modalPrefetchPrompt = ref('');
+
+// 打开弹窗：把当前生效的模板拷到局部 ref
+function openPromptModal() {
+  modalCertificateTemplate.value = certificatePromptTemplate.value;
+  modalPrefetchPrompt.value = prefetchPrompt.value;
+  modalError.value = null;
+  promptModalOpen.value = true;
+}
+
+// 恢复默认：把局部 ref 重置为权威默认（不直接保存，需点保存才落库）
+function resetModalToDefault() {
+  modalCertificateTemplate.value = DEFAULT_CERTIFICATE_PROMPT_TEMPLATE;
+  modalPrefetchPrompt.value = DEFAULT_PREFETCH_PROMPT;
+  modalError.value = null;
+}
+
+// 保存：写 settings → 同步主 ref → 重算 prompt → 关闭
+async function savePromptModal() {
+  modalSaving.value = true;
+  modalError.value = null;
+  try {
+    const certVal = modalCertificateTemplate.value;
+    const preVal = modalPrefetchPrompt.value;
+    await Promise.all([
+      window.portraitbase.setSetting({ key: SETTING_KEY_CERTIFICATE, value: certVal }),
+      window.portraitbase.setSetting({ key: SETTING_KEY_PREFETCH, value: preVal })
+    ]);
+    certificatePromptTemplate.value = certVal;
+    prefetchPrompt.value = preVal;
+    prompt.value = buildDefaultPrompt();
+    promptModalOpen.value = false;
+  } catch (err) {
+    modalError.value = err instanceof Error ? err.message : '保存失败';
+  } finally {
+    modalSaving.value = false;
+  }
+}
+
 onMounted(() => {
   void loadHistoryResults();
   void loadBasePhoto();
+  void loadPromptTemplates();
 });
 
 onUnmounted(() => {
@@ -819,6 +1002,102 @@ onUnmounted(() => {
 
 .prompt-input::placeholder {
   color: var(--color-text-placeholder);
+}
+
+/* 提示词分组标题：左侧文案 + 右侧编辑按钮 */
+.prompt-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompt-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.prompt-edit-btn:hover {
+  border-color: var(--color-accent-primary);
+  color: var(--color-accent-primary);
+}
+
+.prompt-edit-btn .edit-icon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+/* 弹窗内提示词编辑区 */
+.modal-prompt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.modal-prompt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.modal-label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.placeholder-hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+  line-height: 1.6;
+}
+
+.placeholder-hint code {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-card);
+  color: var(--color-accent-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.modal-prompt-input {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.modal-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(220, 38, 38, 0.12);
+  color: var(--color-error);
+  font-size: var(--font-size-sm);
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.modal-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* 生成结果区：横向滚动列表 */
@@ -942,11 +1221,43 @@ onUnmounted(() => {
   height: 12px;
 }
 
-/* 右上角底片徽标 */
-.base-badge {
+.result-delete-btn {
   position: absolute;
   top: 6px;
   right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-secondary);
+  opacity: 0;
+  transition: opacity 0.2s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.result-item:hover .result-delete-btn {
+  opacity: 1;
+}
+
+.result-delete-btn:hover {
+  border-color: var(--color-error);
+  color: var(--color-error);
+}
+
+.result-delete-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* 左上角底片徽标 */
+.base-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
   padding: 2px 8px;
   border-radius: var(--radius-sm);
   background: var(--color-accent-primary);
