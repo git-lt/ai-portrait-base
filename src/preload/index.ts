@@ -13,6 +13,10 @@ contextBridge.exposeInMainWorld('portraitbase', {
   uploadImage: (payload: { bytes: Uint8Array; fileName: string; mimeType: string; width?: number; height?: number }) =>
     ipcRenderer.invoke('app:upload-image', payload),
   deleteUpload: (filePath: string) => ipcRenderer.invoke('app:delete-upload', filePath),
+  extractStyle: (payload: { imagePath: string; mode: 'reconstruct' | 'transfer' }) =>
+    ipcRenderer.invoke('app:extract-style', payload),
+  convertPrompt: (payload: { sourcePrompt: string; mode: 'general' | 'portrait' }) =>
+    ipcRenderer.invoke('app:convert-prompt', payload),
   createTask: (payload: unknown) => ipcRenderer.invoke('app:create-task', payload),
   listTasks: () => ipcRenderer.invoke('app:list-tasks'),
   listHistory: () => ipcRenderer.invoke('app:list-history'),
@@ -28,6 +32,7 @@ contextBridge.exposeInMainWorld('portraitbase', {
   openFolder: (folderPath: string) => ipcRenderer.invoke('app:open-folder', folderPath),
   listTestImages: () => ipcRenderer.invoke('app:list-test-images'),
   listTestGenerations: () => ipcRenderer.invoke('app:list-test-generations'),
+  deleteTestImage: (filePath: string) => ipcRenderer.invoke('app:delete-test-image', filePath),
   listModels: () => ipcRenderer.invoke('app:list-models'),
   saveModel: (model: unknown) => ipcRenderer.invoke('app:save-model', model),
   setDefaultModel: (payload: { id: string; category: string }) =>

@@ -1,21 +1,30 @@
 <template>
   <section class="template-page">
-    <!-- 顶栏：分类 Tab -->
-    <header class="page-header">
-      <UTabs
-        v-if="!loading && !loadError"
-        v-model="activeCategory"
-        :items="categoryTabs"
-        :content="false"
-        size="sm"
-        variant="pill"
-        class="category-tabs"
-      />
-    </header>
-
-    <!-- 主体：左侧模板列表 + 右侧固定表单 -->
+    <!-- 主体：左侧竖向导航 + 模板列表 + 右侧固定表单 -->
     <div class="body">
-      <!-- 左：当前分类模板列表 -->
+      <!-- 左：场景类型（竖向导航，全部展开） -->
+      <nav class="nav-pane">
+        <div class="nav-section">
+          <div class="nav-section-title">场景类型</div>
+          <ul class="nav-list">
+            <li
+              v-for="ft in featureTypes"
+              :key="ft.value"
+              class="nav-item"
+              :class="{ active: activeFeatureType === ft.value }"
+              @click="activeFeatureType = ft.value"
+            >
+              <span class="nav-leading">
+                <UIcon :name="ft.icon" class="nav-icon" />
+              </span>
+              <span class="nav-label">{{ ft.label }}</span>
+              <span v-if="featureTypeCount(ft.value)" class="nav-count">{{ featureTypeCount(ft.value) }}</span>
+            </li>
+          </ul>
+        </div>
+      </nav>
+
+      <!-- 中：当前场景模板列表 -->
       <div class="list-pane">
         <!-- 加载中 -->
         <div v-if="loading" class="state-tip">
@@ -30,11 +39,30 @@
           <button class="retry-btn" @click="loadTemplates">重试</button>
         </div>
 
-        <!-- 当前分类模板列表 -->
+        <!-- 当前场景模板列表 -->
         <div v-else class="group">
           <div class="group-header">
-            <span class="group-title">{{ activeCategory }}</span>
-            <span class="group-count">共 {{ activeItems.length }} 个</span>
+            <span class="group-title">{{ activeFeatureLabel }}</span>
+            <span class="group-count">
+              共 {{ sceneItems.length }} 个
+              <span v-if="activeCategory !== null" class="group-count-filtered">· 筛选 {{ activeItems.length }}</span>
+            </span>
+          </div>
+
+          <!-- 子分类筛选 -->
+          <div v-if="currentCategories.length" class="subcat-bar">
+            <button
+              class="subcat-chip"
+              :class="{ active: activeCategory === null }"
+              @click="activeCategory = null"
+            >全部</button>
+            <button
+              v-for="cat in currentCategories"
+              :key="cat"
+              class="subcat-chip"
+              :class="{ active: activeCategory === cat }"
+              @click="activeCategory = cat"
+            >{{ cat }}</button>
           </div>
 
           <div v-if="activeItems.length" class="grid">
@@ -69,12 +97,16 @@
 
               <!-- 标题：单行省略 -->
               <div class="card-title">{{ tpl.name }}</div>
+              <div class="card-meta">{{ tpl.modelId || DEFAULT_TEMPLATE_MODEL_ID }}</div>
+              <div v-if="parseTemplateTags(tpl.tags).length" class="tag-list compact">
+                <span v-for="tag in parseTemplateTags(tpl.tags)" :key="tag" class="tag-chip">{{ tag }}</span>
+              </div>
             </article>
           </div>
 
-          <!-- 当前分类空态 -->
+          <!-- 当前场景空态 -->
           <div v-else class="state-tip empty">
-            <span>该分类下还没有模板，在右侧表单添加。</span>
+            <span>该场景下还没有模板，在右侧表单添加。</span>
           </div>
         </div>
       </div>
@@ -145,9 +177,25 @@
             <div v-if="coverError" class="form-error">{{ coverError }}</div>
           </div>
 
-          <!-- 分类（固定：新增取当前 Tab，编辑取模板原分类） -->
+          <!-- 分类（可自定义填写，选填） -->
           <div class="form-row">
-            <div class="form-category-fixed">{{ formCategory }}</div>
+            <label class="form-label">分类</label>
+            <UInput
+              v-model="form.category"
+              placeholder="选填，如：职业形象、短发、情绪"
+              class="w-full"
+              maxlength="20"
+            />
+          </div>
+
+          <div v-if="activeFeatureType === 'emoji-pack'" class="form-row">
+            <label class="form-label">默认短文案</label>
+            <UInput v-model="form.defaultCaption" placeholder="如：好耶" class="w-full" maxlength="20" />
+          </div>
+
+          <div class="form-row">
+            <label class="form-label">排序</label>
+            <UInput v-model.number="form.sortOrder" type="number" class="w-full" />
           </div>
 
           <!-- 名称 -->
@@ -171,6 +219,31 @@
               class="w-full"
               :ui="{ base: 'resize-y' }"
             />
+          </div>
+
+          <!-- 模型 ID -->
+          <div class="form-row">
+            <label class="form-label">模型 ID</label>
+            <UInput
+              v-model="form.modelId"
+              placeholder="gpt-image-2"
+              class="w-full"
+            />
+          </div>
+
+          <!-- 标签 -->
+          <div class="form-row">
+            <label class="form-label">标签</label>
+            <UTextarea
+              v-model="form.tags"
+              :rows="2"
+              placeholder="可用逗号、顿号或换行分隔多个标签"
+              class="w-full"
+              :ui="{ base: 'resize-y' }"
+            />
+            <div v-if="parseTagInput(form.tags).length" class="tag-list">
+              <span v-for="tag in parseTagInput(form.tags)" :key="tag" class="tag-chip">{{ tag }}</span>
+            </div>
           </div>
 
           <!-- 启用 -->
@@ -200,8 +273,10 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { TipsIcon } from 'tdesign-icons-vue-next';
 import { compressImage, validateImage } from '../utils/imageCompress';
 
-/** 固定分类顺序（产品约定） */
-const CATEGORY_ORDER = [
+const DEFAULT_TEMPLATE_MODEL_ID = 'gpt-image-2';
+
+/** 人像场景下的固定子分类顺序（产品约定） */
+const PORTRAIT_CATEGORY_ORDER = [
   '职业形象',
   '标准证件',
   '毕业记念',
@@ -211,8 +286,20 @@ const CATEGORY_ORDER = [
   '国风古风'
 ] as const;
 
-const categoryOptions = CATEGORY_ORDER.map((c) => ({ label: c, value: c }));
-void categoryOptions; // 预留：后续若恢复分类选择可复用
+function parseTagInput(input: string): string[] {
+  return Array.from(new Set(input.split(/[,，、\n]/).map((tag) => tag.trim()).filter(Boolean)));
+}
+
+function parseTemplateTags(tags: string | null | undefined): string[] {
+  if (!tags) return [];
+  try {
+    const parsed = JSON.parse(tags) as unknown;
+    if (Array.isArray(parsed)) return Array.from(new Set(parsed.map((tag) => String(tag).trim()).filter(Boolean)));
+  } catch {
+    return parseTagInput(tags);
+  }
+  return [];
+}
 
 /** 模板原始行（对应 templates 表） */
 type TemplateRow = {
@@ -223,6 +310,10 @@ type TemplateRow = {
   prompt: string;
   sampleImages: string;
   coverImage: string | null;
+  modelId: string;
+  tags: string;
+  featureType?: 'legacy' | 'hairstyle' | 'emoji-pack' | 'avatar' | 'outfit';
+  sortOrder?: number;
   enabled: number;
   createdAt: string;
   updatedAt: string;
@@ -234,38 +325,67 @@ type DisplayTemplate = TemplateRow & { coverDataUrl: string | null };
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 const templates = ref<DisplayTemplate[]>([]);
+const activeFeatureType = ref<'legacy' | 'hairstyle' | 'emoji-pack' | 'avatar' | 'outfit'>('legacy');
 
-/** 按分类分桶（每个桶内按 createdAt 倒序），含固定分类与自定义分类 */
-const buckets = computed<Map<string, DisplayTemplate[]>>(() => {
-  const map = new Map<string, DisplayTemplate[]>();
-  for (const tpl of templates.value) {
-    const key = tpl.category || '未分类';
-    if (!map.has(key)) map.set(key, []);
-    map.get(key)!.push(tpl);
-  }
-  for (const items of map.values()) {
-    items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  }
-  return map;
-});
+/** 功能类型导航（全部展开，无下拉） */
+const featureTypes = [
+  { value: 'legacy', label: '人像', icon: 'i-lucide-user-round' },
+  { value: 'hairstyle', label: '发型', icon: 'i-lucide-scissors' },
+  { value: 'emoji-pack', label: '表情', icon: 'i-lucide-smile' },
+  { value: 'avatar', label: '头像', icon: 'i-lucide-circle-user' },
+  { value: 'outfit', label: '服装', icon: 'i-lucide-shirt' }
+] as const;
 
-/** Tab 列表：固定分类在前，自定义分类按中文序追加 */
-const categoryTabs = computed(() => {
-  const fixed = CATEGORY_ORDER.map((c) => ({ label: c, value: c }));
-  const rest = Array.from(buckets.value.keys())
-    .filter((c) => !CATEGORY_ORDER.includes(c as (typeof CATEGORY_ORDER)[number]))
-    .sort((a, b) => a.localeCompare(b, 'zh'))
-    .map((c) => ({ label: c, value: c }));
+/** 某功能类型下的模板数量 */
+function featureTypeCount(ft: string): number {
+  return templates.value.filter((t) => (t.featureType || 'legacy') === ft).length;
+}
+
+/** 当前选中场景的中文标签 */
+const activeFeatureLabel = computed(
+  () => featureTypes.find((ft) => ft.value === activeFeatureType.value)?.label ?? ''
+);
+
+/** 当前场景下的所有模板（按 createdAt 倒序），未按子分类筛选 */
+const sceneItems = computed<DisplayTemplate[]>(() =>
+  templates.value
+    .filter((item) => (item.featureType || 'legacy') === activeFeatureType.value)
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+);
+
+/** 当前场景下的子分类列表：
+ *  - 人像场景：7 个固定分类在前，自定义分类按中文序追加
+ *  - 其他场景：按中文序去重列出 */
+const currentCategories = computed<string[]>(() => {
+  const present = new Set<string>();
+  for (const item of sceneItems.value) {
+    const cat = (item.category || '').trim();
+    if (cat) present.add(cat);
+  }
+  if (activeFeatureType.value !== 'legacy') {
+    return Array.from(present).sort((a, b) => a.localeCompare(b, 'zh'));
+  }
+  const fixed = PORTRAIT_CATEGORY_ORDER.slice();
+  const rest = Array.from(present)
+    .filter((c) => !PORTRAIT_CATEGORY_ORDER.includes(c as (typeof PORTRAIT_CATEGORY_ORDER)[number]))
+    .sort((a, b) => a.localeCompare(b, 'zh'));
   return [...fixed, ...rest];
 });
 
-/** 当前选中分类（默认第一个固定分类） */
-const activeCategory = ref<string>(CATEGORY_ORDER[0]);
+/** 当前选中的子分类（null = 全部） */
+const activeCategory = ref<string | null>(null);
 
-/** 当前分类下的模板 */
-const activeItems = computed<DisplayTemplate[]>(
-  () => buckets.value.get(activeCategory.value) ?? []
+/** 最终展示的模板：按子分类筛选 */
+const activeItems = computed<DisplayTemplate[]>(() =>
+  activeCategory.value === null
+    ? sceneItems.value
+    : sceneItems.value.filter((item) => (item.category || '').trim() === activeCategory.value)
 );
+
+watch(activeFeatureType, () => {
+  activeCategory.value = null;
+  resetForm();
+});
 
 async function loadTemplates() {
   loading.value = true;
@@ -323,22 +443,21 @@ const coverFile = ref<File | null>(null);
 const savedCoverPath = ref<string | null>(null);
 // 编辑模式：当前正在编辑的模板 id；null = 新增模式
 const editingId = ref<string | null>(null);
-// 编辑模式：模板原分类（用于分类只读显示与保存）；null = 新增
-const editingCategory = ref<string | null>(null);
-
-/** 表单分类显示：编辑时用模板原分类，否则用当前 Tab */
-const formCategory = computed(() => editingCategory.value ?? activeCategory.value);
 
 const form = ref({
   name: '',
+  category: '',
   prompt: '',
+  modelId: DEFAULT_TEMPLATE_MODEL_ID,
+  tags: '',
+  defaultCaption: '',
+  sortOrder: 0,
   enabled: true
 });
 
 function resetForm() {
   editingId.value = null;
-  editingCategory.value = null;
-  form.value = { name: '', prompt: '', enabled: true };
+  form.value = { name: '', category: '', prompt: '', modelId: DEFAULT_TEMPLATE_MODEL_ID, tags: '', defaultCaption: '', sortOrder: 0, enabled: true };
   coverPreview.value = null;
   savedCoverPath.value = null;
   coverFile.value = null;
@@ -349,10 +468,16 @@ function resetForm() {
 /** 点击卡片进入编辑模式：填充表单 */
 async function onEdit(tpl: DisplayTemplate) {
   editingId.value = tpl.id;
-  editingCategory.value = tpl.category || activeCategory.value;
+  let params: { defaultCaption?: string } = {};
+  try { params = JSON.parse(tpl.params || '{}'); } catch { /* 保持空值 */ }
   form.value = {
     name: tpl.name,
+    category: tpl.category || '',
     prompt: tpl.prompt,
+    modelId: tpl.modelId || DEFAULT_TEMPLATE_MODEL_ID,
+    tags: parseTemplateTags(tpl.tags).join('，'),
+    defaultCaption: params.defaultCaption || '',
+    sortOrder: tpl.sortOrder || 0,
     enabled: tpl.enabled !== 0
   };
   coverPreview.value = tpl.coverDataUrl;
@@ -450,11 +575,11 @@ async function onSubmit() {
     formError.value = '请填写模板名称';
     return;
   }
-  const category = formCategory.value;
-  if (!category) {
-    formError.value = '请选择分类';
+  if (!form.value.prompt.trim()) {
+    formError.value = '请填写模板提示词';
     return;
   }
+  const category = form.value.category.trim() || '未分类';
   if (!savedCoverPath.value) {
     formError.value = '请上传封面图';
     return;
@@ -471,10 +596,14 @@ async function onSubmit() {
       id,
       category,
       name: form.value.name.trim(),
-      params: {},
+      params: activeFeatureType.value === 'emoji-pack' ? { defaultCaption: form.value.defaultCaption.trim() } : {},
       prompt: form.value.prompt.trim(),
-      sampleImages: JSON.stringify([savedCoverPath.value]),
+      sampleImages: [savedCoverPath.value],
       coverImage: savedCoverPath.value,
+      modelId: form.value.modelId.trim() || DEFAULT_TEMPLATE_MODEL_ID,
+      tags: parseTagInput(form.value.tags),
+      featureType: activeFeatureType.value,
+      sortOrder: Number(form.value.sortOrder) || 0,
       enabled: form.value.enabled ? 1 : 0,
       createdAt: original?.createdAt || now
     };
@@ -513,35 +642,108 @@ onMounted(loadTemplates);
   padding-left: var(--content-padding-left);
   display: flex;
   flex-direction: column;
-  gap: var(--space-xl);
   min-height: 0;
 }
 
-.page-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-md);
-}
-
-.category-tabs {
-  flex: 1;
-  min-width: 0;
-}
-
-/* 让 tab list 横向滚动，不挤压 */
-.category-tabs :deep(ul[role="tablist"]) {
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-/* 主体：左列表 + 右表单 */
+/* 主体：左导航 + 中列表 + 右表单 */
 .body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 310px;
+  grid-template-columns: 120px minmax(0, 1fr) 310px;
   gap: var(--space-xl);
   align-items: start;
+}
+
+/* 左侧竖向导航 */
+.nav-pane {
+  position: sticky;
+  top: 0;
+  max-height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
+}
+
+.nav-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.nav-section-title {
+  padding: 0 var(--space-sm);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-hint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 7px var(--space-sm);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  user-select: none;
+}
+
+.nav-item:hover {
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+}
+
+.nav-item.active {
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
+}
+
+.nav-leading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  flex: none;
+}
+
+.nav-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.nav-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-count {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+  flex: none;
+}
+
+.nav-item.active .nav-count {
+  color: var(--color-accent-light);
+  opacity: 0.8;
 }
 
 .list-pane {
@@ -560,9 +762,19 @@ onMounted(loadTemplates);
   min-width: 0;
 }
 
+@media (max-width: 1280px) {
+  .body {
+    grid-template-columns: 110px minmax(0, 1fr) 310px;
+  }
+}
+
 @media (max-width: 1080px) {
   .body {
     grid-template-columns: 1fr;
+  }
+  .nav-pane {
+    position: static;
+    max-height: none;
   }
   .form-pane {
     position: static;
@@ -622,6 +834,42 @@ onMounted(loadTemplates);
 .group-count {
   font-size: var(--font-size-xs);
   color: var(--color-text-hint);
+}
+
+.group-count-filtered {
+  color: var(--color-accent-light);
+}
+
+/* 子分类筛选条 */
+.subcat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+}
+
+.subcat-chip {
+  padding: 4px var(--space-md);
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-input);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.subcat-chip:hover {
+  border-color: var(--color-accent-primary);
+  color: var(--color-text-primary);
+}
+
+.subcat-chip.active {
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
 }
 
 /* 网格 */
@@ -732,6 +980,39 @@ onMounted(loadTemplates);
   text-overflow: ellipsis;
 }
 
+.card-meta {
+  margin-top: calc(var(--space-xs) * -1);
+  color: var(--color-text-hint);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.tag-list.compact {
+  margin-top: calc(var(--space-xs) * -1);
+}
+
+.tag-chip {
+  max-width: 100%;
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .badge-icon {
   width: 16px;
   height: 16px;
@@ -781,19 +1062,6 @@ onMounted(loadTemplates);
 .form-error {
   font-size: var(--font-size-xs);
   color: var(--color-error);
-}
-
-.form-category-fixed {
-  height: 36px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-default);
-  background: var(--color-bg-input);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
 }
 
 .form-mode {

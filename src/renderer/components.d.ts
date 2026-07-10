@@ -16,6 +16,7 @@ declare module 'vue' {
     PagePlaceholder: typeof import('./src/components/PagePlaceholder.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    TextFeatureResultCard: typeof import('./src/components/TextFeatureResultCard.vue')['default']
     UApp: typeof import('./../../node_modules/@nuxt/ui/dist/runtime/components/App.vue')['default']
     UBadge: typeof import('./../../node_modules/@nuxt/ui/dist/runtime/components/Badge.vue')['default']
     UButton: typeof import('./../../node_modules/@nuxt/ui/dist/runtime/components/Button.vue')['default']
@@ -33,5 +34,6 @@ declare module 'vue' {
     UTextarea: typeof import('./../../node_modules/@nuxt/ui/dist/runtime/components/Textarea.vue')['default']
     VChartContainer: typeof import('./src/components/VChartContainer.vue')['default']
     WorkshopGenerateForm: typeof import('./src/components/WorkshopGenerateForm.vue')['default']
+    WorkshopToolNav: typeof import('./src/components/WorkshopToolNav.vue')['default']
   }
 }

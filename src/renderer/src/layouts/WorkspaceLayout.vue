@@ -3,6 +3,8 @@
     class="shell"
     :class="['flex flex-1', 'bg-default', side === 'right' && 'flex-row-reverse']"
   >
+    <div class="window-drag-strip app-region-drag" aria-hidden="true"></div>
+
     <USidebar
       v-model:open="open"
       collapsible="icon"
@@ -366,7 +368,9 @@ function navigationItems(state: 'expanded' | 'collapsed') {
     { label: '设置', icon: 'i-lucide-settings', to: '/settings' }
   ].map((item) => ({
     ...item,
-    active: router.currentRoute.value.path === item.to
+    active: item.to === '/workshop'
+      ? router.currentRoute.value.path.startsWith('/workshop')
+      : router.currentRoute.value.path === item.to
   }));
 }
 
@@ -383,15 +387,18 @@ watch(
 <style scoped>
 .shell {
   /* 固定高度链：占满视口，超出由内部 content 区滚动，避免整页/body 滚动 */
+  position: relative;
   height: 100vh;
-  /* 外壳/侧边栏：浅紫底色 + 极淡紫调径向渐变光晕（左上角），增加氛围感 */
-  background: var(--bg-shell);
-  background-image: var(--bg-gradient-shell);
   overflow: hidden;
 }
 
-.sidebar {
-  /* 侧边栏不单独设背景色，继承外壳 page 背景，保持视觉统一 */
+.window-drag-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 20;
 }
 
 .sidebar :deep(.divide-y > *) {
@@ -401,16 +408,6 @@ watch(
 /* 折叠态：导航菜单图标在侧边栏中线居中对齐 */
 .nav-wrap.collapsed :deep(a) {
   justify-content: center;
-}
-
-.nav-wrap :deep(a) {
-  color: rgba(255, 255, 255, 0.72);
-}
-
-.nav-wrap :deep(a:hover),
-.nav-wrap :deep(a[aria-current='page']),
-.nav-wrap :deep(a[data-active='true']) {
-  color: rgba(255, 255, 255, 0.94);
 }
 
 /* 品牌区（替代原 UButton）：纯展示 logo + 应用名，无下拉交互 */

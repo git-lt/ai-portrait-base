@@ -11,6 +11,31 @@ type UploadImageResult =
   | { ok: true; path: string; originalName: string; mimeType: string; width: number; height: number; size: number }
   | { ok: false; error: string };
 
+type StyleExtractionMode = 'reconstruct' | 'transfer';
+type PromptConversionMode = 'general' | 'portrait';
+type StyleExtractionResult =
+  | {
+      ok: true;
+      summary: string;
+      keywords: string[];
+      positivePrompt: string;
+      negativePrompt: string;
+      useCases: string[];
+      modelId: string;
+      latencyMs: number;
+    }
+  | { ok: false; error: string };
+type PromptConversionResult =
+  | {
+      ok: true;
+      prompt: string;
+      summary: string;
+      constraints: string[];
+      modelId: string;
+      latencyMs: number;
+    }
+  | { ok: false; error: string };
+
 /** 模型分类 */
 export type ModelCategory = 'image-recognition' | 'image-generation';
 
@@ -157,6 +182,22 @@ type TestGeneration = {
   createdAt: string;
 };
 
+type SaveTemplatePayload = {
+  id: string;
+  category: string;
+  name: string;
+  params?: Record<string, unknown>;
+  prompt: string;
+  sampleImages?: string[];
+  coverImage?: string | null;
+  modelId?: string;
+  tags?: string[];
+  featureType?: 'legacy' | 'hairstyle' | 'emoji-pack' | 'avatar' | 'outfit';
+  sortOrder?: number;
+  enabled: number;
+  createdAt?: string;
+};
+
 /** 日志级别 */
 type LogLevel = 'info' | 'warn' | 'error';
 
@@ -222,10 +263,12 @@ declare global {
       listProviders: () => Promise<Provider[]>;
       listProviderUsage: () => Promise<ProviderUsageMap>;
       deleteProvider: (providerId: string) => Promise<{ ok: boolean; error?: string }>;
-      saveTemplate: (template: unknown) => Promise<{ ok: boolean }>;
+      saveTemplate: (template: SaveTemplatePayload) => Promise<{ ok: boolean }>;
       importImage: (filePath: string) => Promise<{ ok: boolean; path: string }>;
       uploadImage: (payload: UploadImagePayload) => Promise<UploadImageResult>;
       deleteUpload: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+      extractStyle: (payload: { imagePath: string; mode: StyleExtractionMode }) => Promise<StyleExtractionResult>;
+      convertPrompt: (payload: { sourcePrompt: string; mode: PromptConversionMode }) => Promise<PromptConversionResult>;
       createTask: (payload: unknown) => Promise<unknown>;
       listTasks: () => Promise<unknown[]>;
       listHistory: () => Promise<HistoryItem[]>;
@@ -241,6 +284,7 @@ declare global {
       openFolder: (folderPath: string) => Promise<{ ok: boolean; error?: string }>;
       listTestImages: () => Promise<{ files: string[]; dir: string }>;
       listTestGenerations: () => Promise<TestGeneration[]>;
+      deleteTestImage: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
       listModels: () => Promise<ModelConfig[]>;
       saveModel: (model: SaveModelPayload) => Promise<SaveModelResult>;
       setDefaultModel: (payload: { id: string; category: string }) => Promise<{ ok: boolean; error?: string }>;

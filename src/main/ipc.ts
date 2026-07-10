@@ -153,6 +153,22 @@ export function registerIpcHandlers(deps: {
     return protocol === 'gemini' ? 'gemini' : 'openai';
   }
 
+  function normalizeTemplateTags(tags: unknown): string[] {
+    if (Array.isArray(tags)) {
+      return tags.map((tag) => String(tag).trim()).filter(Boolean);
+    }
+    if (typeof tags === 'string') {
+      try {
+        const parsed = JSON.parse(tags) as unknown;
+        if (Array.isArray(parsed)) return normalizeTemplateTags(parsed);
+      } catch {
+        return tags.split(/[,，、\n]/).map((tag) => tag.trim()).filter(Boolean);
+      }
+      return [];
+    }
+    return [];
+  }
+
   ipcMain.handle('app:get-paths', async () => deps.files.getPaths());
   ipcMain.handle('app:list-config', async () => {
     const raw = deps.db.raw();
@@ -331,8 +347,8 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('app:save-template', async (_e, template) => {
     const now = new Date().toISOString();
     deps.db.raw().prepare(`
-      INSERT INTO templates (id, category, name, params, prompt, sampleImages, coverImage, enabled, createdAt, updatedAt)
-      VALUES (@id, @category, @name, @params, @prompt, @sampleImages, @coverImage, @enabled, @createdAt, @updatedAt)
+      INSERT INTO templates (id, category, name, params, prompt, sampleImages, coverImage, modelId, tags, featureType, sortOrder, enabled, createdAt, updatedAt)
+      VALUES (@id, @category, @name, @params, @prompt, @sampleImages, @coverImage, @modelId, @tags, @featureType, @sortOrder, @enabled, @createdAt, @updatedAt)
       ON CONFLICT(id) DO UPDATE SET
         category=excluded.category,
         name=excluded.name,
@@ -340,6 +356,10 @@ export function registerIpcHandlers(deps: {
         prompt=excluded.prompt,
         sampleImages=excluded.sampleImages,
         coverImage=excluded.coverImage,
+        modelId=excluded.modelId,
+        tags=excluded.tags,
+        featureType=excluded.featureType,
+        sortOrder=excluded.sortOrder,
         enabled=excluded.enabled,
         updatedAt=excluded.updatedAt
     `).run({
@@ -347,7 +367,11 @@ export function registerIpcHandlers(deps: {
       createdAt: template.createdAt || now,
       updatedAt: now,
       params: JSON.stringify(template.params || {}),
-      sampleImages: JSON.stringify(template.sampleImages || [])
+      sampleImages: JSON.stringify(template.sampleImages || []),
+      modelId: typeof template.modelId === 'string' && template.modelId.trim() ? template.modelId.trim() : 'gpt-image-2',
+      tags: JSON.stringify(normalizeTemplateTags(template.tags)),
+      featureType: ['legacy', 'hairstyle', 'emoji-pack', 'avatar', 'outfit'].includes(template.featureType) ? template.featureType : 'legacy',
+      sortOrder: Number.isFinite(Number(template.sortOrder)) ? Number(template.sortOrder) : 0
     });
     return { ok: true };
   });
@@ -424,9 +448,76 @@ export function registerIpcHandlers(deps: {
     logger.info('delete-upload', '上传文件已删除', { resolved });
     return { ok: true as const };
   });
-  ipcMain.handle('app:create-task', async (_e, payload) => {
-    logger.info('create-task', '任务创建', { type: payload?.type, templateId: payload?.templateId });
-    return deps.tasks.createTask(payload);
+  ipcMain.handle('app:extract-style', async (_e, payload: { imagePath?: string; mode?: string }) => {
+    if (!payload?.imagePath || (payload.mode !== 'reconstruct' && payload.mode !== 'transfer')) {
+      return { ok: false as const, error: '风格提取参数无效' };
+    }
+    return deps.ai.extractStyle(payload.imagePath, payload.mode);
+  });
+  ipcMain.handle('app:convert-prompt', async (_e, payload: { sourcePrompt?: string; mode?: string }) => {
+    const sourcePrompt = payload?.sourcePrompt?.trim() || '';
+    if ((payload?.mode !== 'general' && payload?.mode !== 'portrait') || sourcePrompt.length < 5 || sourcePrompt.length > 4000) {
+      return { ok: false as const, error: '提示词长度应为 5 至 4000 个字符' };
+    }
+    return deps.ai.convertPrompt(sourcePrompt, payload.mode);
+  });
+  ipcMain.handle('app:create-task', async (_e, payload: {
+    category?: string; templateId?: string; inputPath?: string; params?: Record<string, unknown>;
+  }) => {
+    const category = payload?.category || '';
+    const params = payload?.params || {};
+    const inputPath = typeof payload?.inputPath === 'string' ? path.resolve(payload.inputPath) : '';
+    const featureMap: Record<string, { featureType: string; max: number; gridSpec: string }> = {
+      'workshop-hairstyle-grid': { featureType: 'hairstyle', max: 6, gridSpec: '2x3' },
+      'workshop-emoji-grid': { featureType: 'emoji-pack', max: 9, gridSpec: '3x3' },
+      'workshop-avatar-grid': { featureType: 'avatar', max: 6, gridSpec: '2x3' }
+    };
+    const isUploadTask = category === 'workshop-photo-restoration' || category === 'workshop-outfit-change';
+    const isGridTask = category in featureMap;
+
+    if (isUploadTask && !isWithin(inputPath, deps.files.getPaths().uploadsDir)) {
+      return { ok: false as const, error: '输入图片不在允许范围内' };
+    }
+    if (isGridTask) {
+      const certificate = deps.db.raw().prepare(`SELECT id FROM tasks WHERE category = 'certificate' AND status = 'succeeded' AND outputPath = ?`).get(inputPath);
+      if (!certificate) return { ok: false as const, error: '请选择已生成的人像底片' };
+    }
+    if (!inputPath || !fs.existsSync(inputPath)) return { ok: false as const, error: '输入图片文件不存在' };
+
+    if (isGridTask || category === 'workshop-outfit-change') {
+      const feature = isGridTask ? featureMap[category] : { featureType: 'outfit', max: 1, gridSpec: '' };
+      const templateIds = Array.isArray(params.templateIds) ? params.templateIds.filter((id): id is string => typeof id === 'string') : [payload.templateId || ''];
+      if (!templateIds.length || templateIds.length > feature.max || new Set(templateIds).size !== templateIds.length) {
+        return { ok: false as const, error: `请选择 1 至 ${feature.max} 个有效模板` };
+      }
+      const placeholders = templateIds.map(() => '?').join(',');
+      const rows = deps.db.raw().prepare(`SELECT id, name, prompt, params FROM templates WHERE id IN (${placeholders}) AND enabled = 1 AND featureType = ?`).all(...templateIds, feature.featureType) as Array<{ id: string; name: string; prompt: string; params: string }>;
+      if (rows.length !== templateIds.length) return { ok: false as const, error: '包含不存在、已禁用或类型不匹配的模板' };
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      const snapshots = templateIds.map((id) => {
+        const row = byId.get(id)!;
+        let templateParams: { defaultCaption?: string } = {};
+        try { templateParams = JSON.parse(row.params || '{}'); } catch { /* ignore */ }
+        return { id: row.id, name: row.name, prompt: row.prompt, defaultCaption: templateParams.defaultCaption || '' };
+      });
+      const supplement = typeof params.supplement === 'string' ? params.supplement.trim() : '';
+      if (category === 'workshop-outfit-change' && supplement.length > 300) return { ok: false as const, error: '补充要求不能超过 300 个字符' };
+      const prompt = category === 'workshop-outfit-change'
+        ? ['严格保持输入人物的身份、面部、五官、脸型、肤色、发型、年龄感、姿态和背景。', `替换人物服装为：${snapshots[0].prompt}。`, supplement ? `补充要求：${supplement}` : '', '禁止换脸、额外人物、文字、水印、畸形肢体和不相关配饰。'].filter(Boolean).join('\n')
+        : ['以输入人像底片为唯一人物身份来源，严格保持面部、五官、脸型、肤色、年龄感、身形与整体气质。', `生成一张 ${feature.gridSpec} 宫格图，从左到右、从上到下依次为：`, ...snapshots.map((item, index) => `第 ${index + 1} 格：${item.prompt}${item.defaultCaption ? `；默认短文案“${item.defaultCaption}”` : ''}`), '每格只使用对应模板，统一构图与背景，格位边界清晰。禁止跨格混合、重复未选模板、额外人物、文字错位和水印。'].join('\n');
+      payload.templateId = isGridTask ? `${feature.featureType}-grid` : snapshots[0].id;
+      payload.params = { ...params, templateIds, templateSnapshots: snapshots, gridSpec: feature.gridSpec, supplement, prompt };
+    } else if (category === 'workshop-photo-restoration') {
+      const mode = params.mode === 'old-photo-restoration' ? 'old-photo-restoration' : 'photo-enhancement';
+      const lightPortraitEnhancement = mode === 'photo-enhancement' && params.lightPortraitEnhancement === true;
+      payload.templateId = mode;
+      payload.params = { ...params, mode, lightPortraitEnhancement, prompt: mode === 'old-photo-restoration'
+        ? '修复旧照片的清晰度、轻微模糊、噪点、污点、折痕与色彩，严格保持原始人物、构图和内容，不要重绘成不同人物。'
+        : `提升照片清晰度、细节、自然降噪、曝光与色彩。${lightPortraitEnhancement ? '允许轻度自然肤色与面部观感优化。' : '不要进行任何美颜。'} 禁止瘦脸、改五官、改变年龄或过度磨皮。` };
+    }
+    if (!payload.templateId || !payload.inputPath || !payload.params) return { ok: false as const, error: '任务参数不完整' };
+    logger.info('create-task', '任务创建', { category, templateId: payload.templateId });
+    return deps.tasks.createTask({ category, templateId: payload.templateId, inputPath, params: payload.params });
   });
   ipcMain.handle('app:list-tasks', async () => {
     return deps.db.raw().prepare(`SELECT * FROM tasks ORDER BY createdAt DESC`).all();
@@ -469,6 +560,11 @@ export function registerIpcHandlers(deps: {
       if (row.category === 'workshop-reference') displayCategory = '参考图生成';
       if (row.category === 'certificate' && !row.templateCategory) displayCategory = '证件照';
       if (row.category === 'workshop-template' && !row.templateCategory) displayCategory = '未分类模板';
+      if (row.category === 'workshop-photo-restoration') displayCategory = '高清修复';
+      if (row.category === 'workshop-hairstyle-grid') displayCategory = '发型设计';
+      if (row.category === 'workshop-emoji-grid') displayCategory = '表情包设计';
+      if (row.category === 'workshop-avatar-grid') displayCategory = '头像设计';
+      if (row.category === 'workshop-outfit-change') displayCategory = '换装';
       return { ...row, displayCategory };
     });
   });
@@ -481,6 +577,7 @@ export function registerIpcHandlers(deps: {
     if (!task) return { ok: false as const, error: '历史记录不存在' };
 
     const dataDir = deps.files.getPaths().dataDir;
+    const outputsDir = resolveOutputsDir();
     const assets = deps.db.raw().prepare(`SELECT filePath, previewPath FROM assets WHERE taskId = ?`).all(taskId) as Array<{
       filePath?: string | null;
       previewPath?: string | null;
@@ -494,7 +591,7 @@ export function registerIpcHandlers(deps: {
 
     for (const filePath of pathsToDelete) {
       const resolved = path.resolve(filePath);
-      if (!isWithin(resolved, dataDir)) {
+      if (!isWithin(resolved, dataDir) && !isWithin(resolved, outputsDir)) {
         logger.warn('delete-history-task', '路径越权', { taskId, filePath });
         return { ok: false as const, error: '产物路径不在允许范围内' };
       }
@@ -586,8 +683,9 @@ export function registerIpcHandlers(deps: {
     if (!filePath) return { ok: false as const, error: '缺少文件路径' };
     const resolved = path.resolve(filePath);
     const dataDir = deps.files.getPaths().dataDir;
-    // 允许范围：默认 data 目录（uploads/outputs/templates）或当前生效的自定义 templatesDir
-    const allowed = isWithin(resolved, dataDir) || isWithin(resolved, resolveTemplatesDir());
+    const outputsDir = resolveOutputsDir();
+    // 允许范围：默认 data 目录、自定义模板目录或自定义输出目录
+    const allowed = isWithin(resolved, dataDir) || isWithin(resolved, resolveTemplatesDir()) || isWithin(resolved, outputsDir);
     if (!allowed) {
       logger.warn('read-file-data', '路径越权', { filePath });
       return { ok: false as const, error: '路径不在允许范围内' };
@@ -802,18 +900,18 @@ export function registerIpcHandlers(deps: {
     }
   });
 
-  // 列出 outputs 目录下的测试图片文件（test_*），用于判断是否显示「打开文件夹」
+  // 列出测试图专用目录下的图片文件，返回目录路径供前端「打开目录」
   ipcMain.handle('app:list-test-images', async () => {
-    const outputsDir = deps.files.getPaths().outputsDir;
+    const testOutputsDir = deps.files.getPaths().testOutputsDir;
     try {
-      if (!fs.existsSync(outputsDir)) return { files: [] as string[], dir: outputsDir };
-      const entries = fs.readdirSync(outputsDir);
-      const files = entries
-        .filter((name) => name.startsWith('test_'))
-        .filter((name) => /\.(png|jpe?g)$/i.test(name));
-      return { files, dir: outputsDir };
+      if (!fs.existsSync(testOutputsDir)) return { files: [] as string[], dir: testOutputsDir };
+      const entries = fs.readdirSync(testOutputsDir);
+      // 该目录为测试图专用，全量列出图片即可（saveBuffer 会给文件名加 <ts>_<uuid>_ 前缀，
+      // 不再以 test_ 开头，故不按前缀过滤）
+      const files = entries.filter((name) => /\.(png|jpe?g)$/i.test(name));
+      return { files, dir: testOutputsDir };
     } catch {
-      return { files: [] as string[], dir: outputsDir };
+      return { files: [] as string[], dir: testOutputsDir };
     }
   });
 
@@ -839,15 +937,16 @@ export function registerIpcHandlers(deps: {
     `).all() as TestGenerationRow[];
     const existingRows = rows.filter((row) => fs.existsSync(row.filePath));
     const knownPaths = new Set(existingRows.map((row) => path.resolve(row.filePath)));
-    const outputsDir = deps.files.getPaths().outputsDir;
+    // 兜底扫描测试图专用目录，补全未入库的文件（saveBuffer 加了 <ts>_<uuid>_ 前缀，
+    // 文件名不以 test_ 开头，故该目录全量取图片）
+    const testOutputsDir = deps.files.getPaths().testOutputsDir;
     const fallbackRows: TestGenerationRow[] = [];
     try {
-      if (fs.existsSync(outputsDir)) {
-        const entries = fs.readdirSync(outputsDir)
-          .filter((name) => name.startsWith('test_'))
+      if (fs.existsSync(testOutputsDir)) {
+        const entries = fs.readdirSync(testOutputsDir)
           .filter((name) => /\.(png|jpe?g)$/i.test(name));
         for (const name of entries) {
-          const filePath = path.join(outputsDir, name);
+          const filePath = path.join(testOutputsDir, name);
           if (knownPaths.has(path.resolve(filePath))) continue;
           const stat = fs.statSync(filePath);
           fallbackRows.push({
@@ -871,7 +970,42 @@ export function registerIpcHandlers(deps: {
       .slice(0, 100);
   });
 
-  // ---------- 通用 settings（key/value）----------
+  // 删除模型测试生成图：校验路径在测试图专用目录或默认 outputs 目录内（兼容历史落盘），
+  // 删除文件并清理 test_generations 表对应记录。
+  ipcMain.handle('app:delete-test-image', async (_e, filePath: string) => {
+    if (!filePath) return { ok: false as const, error: '缺少路径' };
+    const allowedDirs = [
+      deps.files.getPaths().testOutputsDir,
+      deps.files.getPaths().outputsDir
+    ];
+    const resolved = path.resolve(filePath);
+    const safe = allowedDirs.some((dir) => {
+      const rel = path.relative(dir, resolved);
+      return rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
+    if (!safe) {
+      logger.warn('delete-test-image', '路径越权', { filePath });
+      return { ok: false as const, error: '路径不在允许范围内' };
+    }
+    if (fs.existsSync(resolved)) {
+      try {
+        fs.unlinkSync(resolved);
+      } catch {
+        logger.error('delete-test-image', '删除文件失败', { resolved });
+        return { ok: false as const, error: '删除文件失败' };
+      }
+    }
+    // 清理 test_generations 表中所有指向该文件的记录
+    try {
+      deps.db.raw().prepare(`DELETE FROM test_generations WHERE filePath = ?`).run(resolved);
+    } catch {
+      /* 即使 DB 清理失败，文件已删，不影响结果 */
+    }
+    logger.info('delete-test-image', '测试生成图已删除', { resolved });
+    return { ok: true as const };
+  });
+
+
   ipcMain.handle('app:get-setting', async (_e, key: string) => {
     if (!key) return null;
     const row = deps.db.raw().prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as { value?: string } | undefined;

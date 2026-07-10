@@ -137,7 +137,8 @@ html.dark {
    * 内容区 (--color-bg-page)：深色基底 + 一点紫调，呼应主题但保持深沉
    * 两者分离，避免内容区被外壳颜色影响。 */
   --color-bg-shell: #140a26;
-  --color-bg-page: #0d0518;
+  --color-bg-page: #181825;
+  --bg-base: #0d0518;
   --color-bg-sidebar: transparent;
   --color-bg-panel: rgba(255, 255, 255, 0.025);
   --color-bg-card: rgba(255, 255, 255, 0.04);

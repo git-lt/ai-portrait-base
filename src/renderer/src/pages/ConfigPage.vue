@@ -1,233 +1,69 @@
 <template>
   <section class="workshop-page">
-    <!-- 顶部：两个 Tab -->
     <header class="page-header">
-      <UTabs
-        v-model="activeTab"
-        :items="tabItems"
-        :content="false"
-        size="sm"
-        variant="pill"
-        class="mode-tabs"
-      />
+      <WorkshopToolNav />
     </header>
 
-    <!-- ============ Tab 1：按模板生成 ============ -->
-    <div v-show="activeTab === 'template'" class="body">
-      <!-- 左：分类筛选 + 模板列表 -->
-      <div class="list-pane">
-        <UTabs
-          v-if="!loading && !loadError"
-          v-model="activeCategory"
-          :items="categoryTabs"
-          :content="false"
-          size="sm"
-          variant="link"
-          class="category-tabs"
-        />
-
-        <!-- 加载中 -->
-        <div v-if="loading" class="state-tip">
-          <span class="spinner" />
-          <span>正在加载模板…</span>
-        </div>
-
-        <!-- 加载失败 -->
-        <div v-else-if="loadError" class="state-tip error">
-          <TipsIcon class="badge-icon" />
-          <span>{{ loadError }}</span>
-          <button class="retry-btn" @click="loadTemplates">重试</button>
-        </div>
-
-        <!-- 模板列表 -->
-        <div v-else class="group">
-          <div v-if="activeItems.length" class="grid">
-            <article
-              v-for="tpl in activeItems"
-              :key="tpl.id"
-              class="card"
-              :class="{ active: selectedTplId === tpl.id }"
-              :title="tpl.name"
-              @click="selectTemplate(tpl)"
-            >
-              <div class="cover">
-                <img
-                  v-if="tpl.coverDataUrl"
-                  :src="tpl.coverDataUrl"
-                  :alt="tpl.name"
-                  class="cover-img"
-                />
-                <div v-else class="cover-placeholder">
-                  <UIcon name="i-lucide-image" class="cover-icon" />
-                </div>
-              </div>
-              <div class="card-title">{{ tpl.name }}</div>
-            </article>
+    <div class="body">
+      <div class="list-pane" :class="{ 'center-pane': generationMode !== 'template' }">
+        <template v-if="generationMode === 'template'">
+          <UTabs v-if="!loading && !loadError" v-model="activeCategory" :items="categoryTabs" :content="false" size="sm" variant="link" class="category-tabs" />
+          <div v-if="loading" class="state-tip"><span class="spinner" /><span>正在加载模板…</span></div>
+          <div v-else-if="loadError" class="state-tip error"><TipsIcon class="badge-icon" /><span>{{ loadError }}</span><button class="retry-btn" @click="loadTemplates">重试</button></div>
+          <div v-else class="group">
+            <div v-if="activeItems.length" class="grid">
+              <article v-for="tpl in activeItems" :key="tpl.id" class="card" :class="{ active: selectedTplId === tpl.id }" :title="tpl.name" @click="selectTemplate(tpl)">
+                <div class="cover"><img v-if="tpl.coverDataUrl" :src="tpl.coverDataUrl" :alt="tpl.name" class="cover-img" /><div v-else class="cover-placeholder"><UIcon name="i-lucide-image" class="cover-icon" /></div></div>
+                <div class="card-title">{{ tpl.name }}</div>
+                <div v-if="parseTemplateTags(tpl.tags).length" class="tag-list compact"><span v-for="tag in parseTemplateTags(tpl.tags)" :key="tag" class="tag-chip">{{ tag }}</span></div>
+              </article>
+            </div>
+            <div v-else class="state-tip empty"><span>该分类下还没有模板。</span></div>
           </div>
-
-          <div v-else class="state-tip empty">
-            <span>该分类下还没有模板。</span>
+        </template>
+        <template v-else-if="generationMode === 'reference'">
+          <div class="group">
+            <UFileUpload v-if="!refPreviewUrl && !uploadStage" v-model="refFile" accept="image/jpeg,image/png" label="拖拽或点击上传参考图" variant="area" :multiple="false" :file-delete="false" class="ref-uploader" :ui="{ root: 'w-[384px] aspect-[3/4] rounded-[var(--radius-lg)] overflow-hidden', base: 'h-full w-full flex items-center justify-center !border-dashed !border-[var(--upload-border)] !bg-[image:var(--upload-gradient)] !rounded-[var(--radius-lg)]', label: '!text-base !font-semibold', leading: '!mb-3' }">
+              <template #leading><UIcon name="i-lucide-cloud-upload" class="upload-cloud-icon" /></template>
+              <template #description><span class="upload-desc">支持 JPG / PNG 格式，大小不超过 10MB</span></template>
+            </UFileUpload>
+            <div v-else-if="uploadStage" class="ref-frame"><span class="spinner" /><span class="progress-text">{{ stageText }}</span></div>
+            <div v-else class="ref-preview-wrap"><img v-if="refPreviewUrl" :src="refPreviewUrl" class="ref-preview" alt="参考图" /><button class="replace-btn" @click="triggerReplace"><RefreshIcon class="replace-icon" /><span>替换图片</span></button><input ref="replaceInputRef" type="file" accept="image/jpeg,image/png" class="hidden-upload" @change="onReplaceInput" /></div>
+            <div v-if="uploadError" class="error-row"><TipsIcon class="badge-icon" /><span class="error-text">{{ uploadError }}</span></div>
           </div>
-        </div>
+        </template>
+        <div v-else class="prompt-mode-empty"><UIcon name="i-lucide-text-cursor-input" class="prompt-mode-icon" /><span>提示词模式仅使用右侧选中的底片人物形象生成</span></div>
       </div>
 
-      <!-- 右：生成表单 -->
       <aside class="form-pane">
         <div class="form-card">
-          <div v-if="selectedTplName" class="selected-tpl">
-            <span class="selected-label">已选模板：</span>
-            <span class="selected-name">{{ selectedTplName }}</span>
-            <button class="exit-select" title="取消选择" @click="clearSelectedTemplate">
-              <UIcon name="i-lucide-x" />
-            </button>
-          </div>
-
-            <WorkshopGenerateForm
-              v-model:prompt="tplPrompt"
-              v-model:aspect="tplAspect"
-              v-model:resolution="tplResolution"
-              v-model:selected-input-path="selectedBasePath"
-              :input-preview-url="basePhotoUrl"
-              :input-items="basePhotoItems"
-              input-label="底片"
-              :input-missing-hint="baseMissingHint"
-              :task-state="tplTaskState"
-              :results="tplResults"
-              :error="tplError"
-              :can-generate="!!selectedBasePath"
-            empty-hint="选择模板后点击「生成」，结果会显示在这里"
-            @generate="runTemplateTask"
-            @reveal="revealTemplateLast"
-            @preview="onPreviewResult"
-            @delete="onDeleteTemplateResult"
-          />
-        </div>
-      </aside>
-    </div>
-
-    <!-- ============ Tab 2：按参考图生成 ============ -->
-    <div v-show="activeTab === 'reference'" class="body">
-      <!-- 左：参考图上传（仅参考图模式需要） -->
-      <div class="list-pane center-pane">
-        <div v-if="refMode === 'reference'" class="group">
-          <!-- 上传区 -->
-          <UFileUpload
-            v-if="!refPreviewUrl && !uploadStage"
-            v-model="refFile"
-            accept="image/jpeg,image/png"
-            label="拖拽或点击上传参考图"
-            variant="area"
-            :multiple="false"
-            :file-delete="false"
-            class="ref-uploader"
-            :ui="{
-              root: 'w-[384px] aspect-[3/4] rounded-[var(--radius-lg)] overflow-hidden',
-              base: 'h-full w-full flex items-center justify-center !border-dashed !border-[var(--upload-border)] !bg-[image:var(--upload-gradient)] !rounded-[var(--radius-lg)]',
-              label: '!text-base !font-semibold',
-              leading: '!mb-3'
-            }"
-          >
-            <template #leading>
-              <UIcon name="i-lucide-cloud-upload" class="upload-cloud-icon" />
-            </template>
-            <template #description>
-              <span class="upload-desc">支持 JPG / PNG 格式，大小不超过 10MB</span>
-            </template>
-          </UFileUpload>
-
-          <!-- 压缩/上传中 -->
-          <div v-else-if="uploadStage" class="ref-frame">
-            <span class="spinner" />
-            <span class="progress-text">{{ stageText }}</span>
-          </div>
-
-          <!-- 已上传：预览 + 替换 -->
-          <div v-else class="ref-preview-wrap">
-            <img v-if="refPreviewUrl" :src="refPreviewUrl" class="ref-preview" alt="参考图" />
-            <button class="replace-btn" @click="triggerReplace">
-              <RefreshIcon class="replace-icon" />
-              <span>替换图片</span>
-            </button>
-            <input
-              ref="replaceInputRef"
-              type="file"
-              accept="image/jpeg,image/png"
-              class="hidden-upload"
-              @change="onReplaceInput"
-            />
-          </div>
-
-          <div v-if="uploadError" class="error-row">
-            <TipsIcon class="badge-icon" />
-            <span class="error-text">{{ uploadError }}</span>
-          </div>
-        </div>
-
-        <div v-else class="prompt-mode-empty">
-          <UIcon name="i-lucide-text-cursor-input" class="prompt-mode-icon" />
-          <span>提示词模式仅使用右侧选中的底片人物形象生成</span>
-        </div>
-      </div>
-
-      <!-- 右：生成表单 -->
-      <aside class="form-pane">
-        <div class="form-card">
-          <!-- 模式切换：提示词 / 参考图 -->
           <div class="mode-switch">
-            <button
-              class="mode-btn"
-              :class="{ active: refMode === 'prompt' }"
-              @click="setRefMode('prompt')"
-            >提示词</button>
-            <button
-              class="mode-btn"
-              :class="{ active: refMode === 'reference' }"
-              @click="setRefMode('reference')"
-            >参考图</button>
+            <button class="mode-btn" :class="{ active: generationMode === 'template' }" @click="setGenerationMode('template')">按模板</button>
+            <button class="mode-btn" :class="{ active: generationMode === 'prompt' }" @click="setGenerationMode('prompt')">提示词</button>
+            <button class="mode-btn" :class="{ active: generationMode === 'reference' }" @click="setGenerationMode('reference')">按参考图</button>
           </div>
-
+          <div v-if="generationMode === 'template' && selectedTplName" class="selected-tpl"><span class="selected-label">已选模板：</span><span class="selected-name">{{ selectedTplName }}</span><button class="exit-select" title="取消选择" @click="clearSelectedTemplate"><UIcon name="i-lucide-x" /></button></div>
           <WorkshopGenerateForm
-            :prompt="refEffectivePrompt"
-            @update:prompt="onRefPromptUpdate"
-            v-model:aspect="refAspect"
-            v-model:resolution="refResolution"
-            v-model:selected-input-path="refSelectedBasePath"
+            v-model:prompt="activePrompt"
+            v-model:aspect="activeAspect"
+            v-model:resolution="activeResolution"
+            v-model:selected-input-path="activeSelectedInputPath"
             :input-preview-url="basePhotoUrl"
             :input-items="basePhotoItems"
             input-label="底片"
             :input-missing-hint="baseMissingHint"
-            :show-prompt="true"
-            :prompt-readonly="refMode === 'reference'"
-            :task-state="refTaskState"
-            :results="refResults"
-            :error="refError"
-            :can-generate="canGenerateReference"
-            :empty-hint="refMode === 'reference' ? '上传参考图后点击「生成」，结果会显示在这里' : '输入提示词后点击「生成」，结果会显示在这里'"
-            @generate="runReferenceTask"
-            @reveal="revealReferenceLast"
+            :show-prompt="generationMode !== 'template'"
+            :prompt-readonly="generationMode === 'reference'"
+            :task-state="activeTaskState"
+            :results="activeResults"
+            :error="activeError"
+            :can-generate="activeCanGenerate"
+            :empty-hint="activeEmptyHint"
+            @generate="runActiveTask"
+            @reveal="revealActiveLast"
             @preview="onPreviewResult"
-            @delete="onDeleteReferenceResult"
-          >
-            <!-- 提示词模式：提示词转换工具 -->
-            <template #prompt-extra>
-              <div v-if="refMode === 'prompt'" class="prompt-converter">
-                <textarea
-                  v-model="convertPromptInput"
-                  class="converter-input"
-                  rows="4"
-                  placeholder="粘贴一段人像写真生成提示词"
-                ></textarea>
-                <button
-                  class="converter-btn"
-                  :disabled="!convertPromptInput.trim() || convertingPrompt"
-                  @click="convertPortraitPrompt"
-                >
-                  {{ convertingPrompt ? '转换中…' : '转换提示词' }}
-                </button>
-                <div v-if="convertPromptError" class="converter-error">{{ convertPromptError }}</div>
-              </div>
-            </template>
-          </WorkshopGenerateForm>
+            @delete="onDeleteActiveResult"
+          />
         </div>
       </aside>
     </div>
@@ -247,6 +83,7 @@ import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import { RefreshIcon, TipsIcon } from 'tdesign-icons-vue-next';
 import { compressImage, validateImage } from '../utils/imageCompress';
 import WorkshopGenerateForm from '../components/WorkshopGenerateForm.vue';
+import WorkshopToolNav from '../components/WorkshopToolNav.vue';
 
 /* ============ 类型 ============ */
 type AspectRatio =
@@ -255,16 +92,6 @@ type AspectRatio =
 type ResolutionTier = '1k' | '2k' | '4k';
 type TaskState = 'idle' | 'running' | 'succeeded' | 'failed';
 type ResultItem = { path: string; dataUrl: string };
-type ModelConfig = {
-  name: string;
-  baseUrl: string;
-  apiKey: string;
-  modelId: string;
-  category: 'image-recognition' | 'image-generation';
-  enabled: number;
-  isDefault: number;
-};
-
 type TemplateRow = {
   id: string;
   category: string;
@@ -273,6 +100,8 @@ type TemplateRow = {
   prompt: string;
   sampleImages: string;
   coverImage: string | null;
+  modelId: string;
+  tags: string;
   enabled: number;
   createdAt: string;
   updatedAt: string;
@@ -281,12 +110,8 @@ type TemplateRow = {
 type DisplayTemplate = TemplateRow & { coverDataUrl: string | null };
 
 /* ============ Tab 切换 ============ */
-type TabKey = 'template' | 'reference';
-const tabItems = [
-  { label: '按模板生成', value: 'template' as TabKey },
-  { label: '按参考图生成', value: 'reference' as TabKey }
-];
-const activeTab = ref<TabKey>('template');
+type GenerationMode = 'template' | 'prompt' | 'reference';
+const generationMode = ref<GenerationMode>('template');
 
 /* ============ 模板加载 ============ */
 const CATEGORY_ORDER = [
@@ -298,6 +123,17 @@ const CATEGORY_ORDER = [
   '动漫卡通',
   '国风古风'
 ] as const;
+
+function parseTemplateTags(tags: string | null | undefined): string[] {
+  if (!tags) return [];
+  try {
+    const parsed = JSON.parse(tags) as unknown;
+    if (Array.isArray(parsed)) return Array.from(new Set(parsed.map((tag) => String(tag).trim()).filter(Boolean)));
+  } catch {
+    return Array.from(new Set(tags.split(/[,，、\n]/).map((tag) => tag.trim()).filter(Boolean)));
+  }
+  return [];
+}
 
 const loading = ref(true);
 const loadError = ref<string | null>(null);
@@ -621,16 +457,8 @@ const refResolution = ref<ResolutionTier>('2k');
 // 参考图 Tab 也使用底片作为生成输入（与模板生成一致），在 loadBasePhoto 中同步默认值
 const refSelectedBasePath = ref<string | null>(null);
 
-/* 参考图 Tab 模式：'prompt' 用户自定义提示词；'reference' 固定提示词保持参考图风格 */
-type RefMode = 'prompt' | 'reference';
-const refMode = ref<RefMode>('prompt');
 // 提示词模式下：用户输入 / 转换后的最终提示词
 const refUserPrompt = ref('');
-// 提示词转换工具输入：用户粘贴原始人像写真 prompt
-const convertPromptInput = ref('');
-const convertingPrompt = ref(false);
-const convertPromptError = ref<string | null>(null);
-
 // 参考图模式：固定提示词——保持参考图风格，仅将人物替换为底片中人物
 const REFERENCE_MODE_PROMPT =
   '保持参考图的整体风格、构图、场景、光线与色调不变，仅将参考图中的人物替换为底片中的人物形象：' +
@@ -643,66 +471,17 @@ const SWAP_FACE_PREFIX =
 
 // 参考图 Tab 实际生效的 prompt（由模式派生）
 const refEffectivePrompt = computed(() => {
-  if (refMode.value === 'reference') return REFERENCE_MODE_PROMPT;
+  if (generationMode.value === 'reference') return REFERENCE_MODE_PROMPT;
   return refUserPrompt.value.trim();
 });
 
-function setRefMode(mode: RefMode) {
-  refMode.value = mode;
+function setGenerationMode(mode: GenerationMode) {
+  generationMode.value = mode;
 }
 
 // 表单 textarea 编辑回调：提示词模式写入 refUserPrompt（参考图模式只读，不会触发）
 function onRefPromptUpdate(value: string) {
-  if (refMode.value === 'prompt') refUserPrompt.value = value;
-}
-
-async function convertPortraitPrompt() {
-  const raw = convertPromptInput.value.trim();
-  if (!raw || convertingPrompt.value) return;
-
-  convertPromptError.value = null;
-  convertingPrompt.value = true;
-  try {
-    const models = (await window.portraitbase.listModels()) as ModelConfig[];
-    const model = models
-      .filter((m) => m.category === 'image-recognition' && m.enabled !== 0)
-      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault))[0];
-
-    if (!model) {
-      convertPromptError.value = '请先在设置中配置并启用默认文本对话模型';
-      return;
-    }
-
-    const prompt = [
-      '你是一个人像写真提示词改写助手。',
-      '任务：把用户提供的人像写真生成提示词，改写为“以用户选择底片中的人物形象生成”的提示词。',
-      '重要限制：不要读取、推断或加入任何底片人物的具体性别、年龄、种族、职业、眼镜、发型、身形等特征；不要出现男性、女性、男、女、男士、女士、美女、帅哥、少年、少女等性别相关词。',
-      '必须使用性别中立表达，例如“人物”“底片人物”“真实人物”“该人物”。',
-      '必须明确要求保留底片人物的真实面部、五官、脸型、肤色、发型、头型、身形与整体气质，不改变人物身份，不要美颜过度，不要变成另一个人。',
-      '保留用户原始提示词中的摄影风格、场景、服装、姿态、光线、滤镜、构图、比例等要求；如原文包含明显性别词，请改写为中性表达。',
-      '只输出改写后的最终提示词，不要解释，不要使用 Markdown。',
-      `用户原始提示词：${raw}`
-    ].join('\n');
-
-    const result = await window.portraitbase.testModel({
-      category: 'image-recognition',
-      baseUrl: model.baseUrl,
-      apiKey: model.apiKey,
-      modelId: model.modelId,
-      prompt
-    });
-
-    if (!result.ok) {
-      convertPromptError.value = result.error || '提示词转换失败';
-      return;
-    }
-
-    refUserPrompt.value = result.content.trim();
-  } catch (err) {
-    convertPromptError.value = err instanceof Error ? err.message : '提示词转换失败';
-  } finally {
-    convertingPrompt.value = false;
-  }
+  if (generationMode.value === 'prompt') refUserPrompt.value = value;
 }
 
 const refTaskState = ref<TaskState>('idle');
@@ -710,6 +489,67 @@ const refTaskId = ref<string | null>(null);
 const refResults = ref<ResultItem[]>([]);
 const refError = ref<string | null>(null);
 let refTimer: ReturnType<typeof setTimeout> | null = null;
+
+const activePrompt = computed<string>({
+  get: () => generationMode.value === 'template'
+    ? tplPrompt.value
+    : generationMode.value === 'reference'
+      ? REFERENCE_MODE_PROMPT
+      : refUserPrompt.value,
+  set: (value) => {
+    if (generationMode.value === 'template') tplPrompt.value = value;
+    else if (generationMode.value === 'prompt') refUserPrompt.value = value;
+  }
+});
+
+const activeAspect = computed<AspectRatio>({
+  get: () => generationMode.value === 'template' ? tplAspect.value : refAspect.value,
+  set: (value) => {
+    if (generationMode.value === 'template') tplAspect.value = value;
+    else refAspect.value = value;
+  }
+});
+
+const activeResolution = computed<ResolutionTier>({
+  get: () => generationMode.value === 'template' ? tplResolution.value : refResolution.value,
+  set: (value) => {
+    if (generationMode.value === 'template') tplResolution.value = value;
+    else refResolution.value = value;
+  }
+});
+
+const activeSelectedInputPath = computed<string | null>({
+  get: () => generationMode.value === 'template' ? selectedBasePath.value : refSelectedBasePath.value,
+  set: (value) => {
+    if (generationMode.value === 'template') selectedBasePath.value = value;
+    else refSelectedBasePath.value = value;
+  }
+});
+
+const activeTaskState = computed<TaskState>(() => generationMode.value === 'template' ? tplTaskState.value : refTaskState.value);
+const activeResults = computed<ResultItem[]>(() => generationMode.value === 'template' ? tplResults.value : refResults.value);
+const activeError = computed<string | null>(() => generationMode.value === 'template' ? tplError.value : refError.value);
+const activeCanGenerate = computed(() => generationMode.value === 'template' ? Boolean(selectedBasePath.value) : canGenerateReference.value);
+const activeEmptyHint = computed(() => generationMode.value === 'template'
+  ? '选择模板后点击「生成」，结果会显示在这里'
+  : generationMode.value === 'reference'
+    ? '上传参考图后点击「生成」，结果会显示在这里'
+    : '输入提示词后点击「生成」，结果会显示在这里');
+
+function runActiveTask() {
+  if (generationMode.value === 'template') void runTemplateTask();
+  else void runReferenceTask();
+}
+
+function revealActiveLast() {
+  if (generationMode.value === 'template') void revealTemplateLast();
+  else void revealReferenceLast();
+}
+
+function onDeleteActiveResult(item: ResultItem) {
+  if (generationMode.value === 'template') onDeleteTemplateResult(item);
+  else onDeleteReferenceResult(item);
+}
 
 // 参考图上传流程：校验 → 压缩 → 落盘 → 本地预览
 watch(refFile, (file) => {
@@ -803,7 +643,7 @@ function onReplaceInput(e: Event) {
 
 const canGenerateReference = computed(() => {
   if (!refSelectedBasePath.value || refTaskState.value === 'running') return false;
-  return refMode.value === 'reference' ? Boolean(refUploadedPath.value) : true;
+  return generationMode.value === 'reference' ? Boolean(refUploadedPath.value) : true;
 });
 
 async function runReferenceTask() {
@@ -820,14 +660,14 @@ async function runReferenceTask() {
     resolution: refResolution.value,
     quality: 'high'
   };
-  if (refMode.value === 'reference' && refUploadedPath.value) {
+  if (generationMode.value === 'reference' && refUploadedPath.value) {
     params.referenceImage = refUploadedPath.value;
   }
 
   try {
     const created = (await window.portraitbase.createTask({
       category: 'workshop-reference',
-      templateId: refMode.value === 'reference' ? 'reference' : 'prompt',
+      templateId: generationMode.value === 'reference' ? 'reference' : 'prompt',
       inputPath: refSelectedBasePath.value,
       params
     })) as { id?: string; status?: string };
@@ -927,7 +767,8 @@ onUnmounted(() => {
 
 .page-header {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   gap: var(--space-md);
 }
 
@@ -1045,69 +886,6 @@ onUnmounted(() => {
 .mode-btn.active {
   background: var(--color-accent-primary);
   color: #fff;
-}
-
-/* 提示词转换工具 */
-.prompt-converter {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  margin-bottom: 6px;
-}
-
-.converter-input {
-  width: 100%;
-  min-height: 72px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-input);
-  background: var(--color-bg-input);
-  color: var(--color-text-primary);
-  font-size: var(--font-size-xs);
-  line-height: 1.5;
-  resize: vertical;
-  font-family: inherit;
-  transition: border-color 0.15s ease;
-}
-
-.converter-input:focus {
-  outline: none;
-  border-color: var(--color-accent-primary);
-  box-shadow: 0 0 0 1px var(--color-accent-border);
-}
-
-.converter-input::placeholder {
-  color: var(--color-text-placeholder);
-}
-
-.converter-btn {
-  align-self: flex-end;
-  height: 30px;
-  padding: 0 14px;
-  border-radius: var(--radius-sm);
-  border: 0;
-  background: var(--color-accent-primary);
-  color: #fff;
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
-  cursor: pointer;
-  transition: opacity 0.15s ease;
-}
-
-.converter-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.converter-btn:not(:disabled):hover {
-  opacity: 0.88;
-}
-
-.converter-error {
-  color: var(--color-error);
-  font-size: var(--font-size-xs);
-  line-height: 1.4;
-  text-align: right;
 }
 
 @media (max-width: 1080px) {
@@ -1234,6 +1012,29 @@ onUnmounted(() => {
   font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
   line-height: var(--line-height-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.tag-list.compact {
+  margin-top: calc(var(--space-xs) * -1);
+}
+
+.tag-chip {
+  max-width: 100%;
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-xs);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

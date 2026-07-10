@@ -114,7 +114,7 @@ const TEMPLATE_CATEGORY_ORDER = [
   '动漫卡通',
   '国风古风'
 ] as const;
-const EXTRA_CATEGORY_ORDER = ['证件照', '参考图生成'] as const;
+const EXTRA_CATEGORY_ORDER = ['证件照', '参考图生成', '高清修复', '发型设计', '表情包设计', '头像设计', '换装'] as const;
 
 const loading = ref(true);
 const refreshing = ref(false);

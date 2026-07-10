@@ -2,6 +2,7 @@ import { DatabaseService } from './database.js';
 import { FileService } from './files.js';
 import { LoggerService } from './logger.js';
 import fs from 'node:fs';
+import path from 'node:path';
 
 export type TestModelCategory = 'image-recognition' | 'image-generation';
 export type ProviderProtocol = 'openai' | 'gemini';
@@ -73,6 +74,33 @@ export type TestModelResult =
       /** 当 kind=image 且来自远程 url 时，落盘后的本地路径 */
       savedPath?: string;
       mimeType?: string;
+      latencyMs: number;
+    }
+  | { ok: false; error: string };
+
+export type StyleExtractionMode = 'reconstruct' | 'transfer';
+export type PromptConversionMode = 'general' | 'portrait';
+
+export type StyleExtractionResult =
+  | {
+      ok: true;
+      summary: string;
+      keywords: string[];
+      positivePrompt: string;
+      negativePrompt: string;
+      useCases: string[];
+      modelId: string;
+      latencyMs: number;
+    }
+  | { ok: false; error: string };
+
+export type PromptConversionResult =
+  | {
+      ok: true;
+      prompt: string;
+      summary: string;
+      constraints: string[];
+      modelId: string;
       latencyMs: number;
     }
   | { ok: false; error: string };
@@ -371,7 +399,7 @@ export class AiService {
     form.append('model', modelId);
     form.append('prompt', prompt);
     form.append('image', new Blob([buffer], { type: mime }), filename);
-    form.append('response_format', 'url');
+    form.append('response_format', 'b64_json');
     if (referenceImagePath) {
       if (!fs.existsSync(referenceImagePath)) return { ok: false, error: '参考图文件不存在' };
       const refBuffer = fs.readFileSync(referenceImagePath);
@@ -436,6 +464,127 @@ export class AiService {
        LIMIT 1`
     ).get(category) as ModelConfigRow | undefined;
     return row ?? null;
+  }
+
+  async extractStyle(imagePath: string, mode: StyleExtractionMode): Promise<StyleExtractionResult> {
+    const model = this.getDefaultModel('image-recognition');
+    if (!model) return { ok: false, error: '请先在设置中配置并启用默认文本模型' };
+    if (!this.isUploadImagePath(imagePath)) return { ok: false, error: '图片路径不在允许范围内' };
+
+    const prompt = mode === 'reconstruct'
+      ? [
+          '分析用户上传图片，并生成尽可能还原原图主体、场景、构图、光线、色调和视觉风格的图片生成提示词。',
+          '只描述图片可见信息，不推断人物身份、地域、职业等不可见属性。',
+          '只返回 JSON，不要 Markdown。',
+          'JSON 格式：{"summary":"string","keywords":["string"],"positivePrompt":"string","negativePrompt":"string","useCases":["string"]}'
+        ].join('\n')
+      : [
+          '分析用户上传图片，并生成可迁移到其他题材的视觉风格提示词。',
+          '必须弱化或移除具体人物、物体、品牌、地点和情节，只保留画风、色彩、光影、镜头感、构图、材质、氛围与画质。',
+          '只返回 JSON，不要 Markdown。',
+          'JSON 格式：{"summary":"string","keywords":["string"],"positivePrompt":"string","negativePrompt":"string","useCases":["string"]}'
+        ].join('\n');
+    const response = await this.runTextModel(model, prompt, imagePath);
+    if (!response.ok) return response;
+    const parsed = this.normalizeStyleResult(response.content);
+    if (!parsed.ok) {
+      this.logger.warn('AiService', '风格提取结果解析失败', { mode, modelId: model.modelId });
+      return parsed;
+    }
+    this.logger.info('AiService', '风格提取完成', { mode, modelId: model.modelId, latencyMs: response.latencyMs });
+    return { ok: true, ...parsed.data, modelId: model.modelId, latencyMs: response.latencyMs };
+  }
+
+  async convertPrompt(sourcePrompt: string, mode: PromptConversionMode): Promise<PromptConversionResult> {
+    const model = this.getDefaultModel('image-recognition');
+    if (!model) return { ok: false, error: '请先在设置中配置并启用默认文本模型' };
+    const source = sourcePrompt.trim();
+    if (source.length < 5 || source.length > 4000) return { ok: false, error: '提示词长度应为 5 至 4000 个字符' };
+
+    const instruction = mode === 'general'
+      ? [
+          '将用户提供的描述或粗糙提示词优化为可直接用于图片生成的中文提示词。',
+          '保留核心意图，补全主体、场景、构图、光线、色调、风格与细节，但不要虚构重要事实。',
+          '只返回 JSON，不要 Markdown。',
+          'JSON 格式：{"prompt":"string","summary":"string","constraints":["string"]}'
+        ].join('\n')
+      : [
+          '将用户提供的人像写真提示词改写为适合指定人物形象生成的中文提示词。',
+          '保留原始场景、服装、姿态、光线、构图、比例和风格要求。必须要求保留指定人物真实面部、五官、脸型、肤色、发型、头型、身形和整体气质，不改变人物身份，不过度美颜。',
+          '不得推断未提供的人物特征；使用“人物”“指定人物”“该人物”等性别中立表达，不得出现男性、女性、男士、女士、美女、帅哥等词。',
+          '只返回 JSON，不要 Markdown。',
+          'JSON 格式：{"prompt":"string","summary":"string","constraints":["string"]}'
+        ].join('\n');
+    const response = await this.runTextModel(model, `${instruction}\n\n用户原始提示词：\n${source}`);
+    if (!response.ok) return response;
+    const parsed = this.normalizePromptResult(response.content);
+    if (!parsed.ok) {
+      this.logger.warn('AiService', '提示词转换结果解析失败', { mode, modelId: model.modelId });
+      return parsed;
+    }
+    this.logger.info('AiService', '提示词转换完成', { mode, modelId: model.modelId, latencyMs: response.latencyMs });
+    return { ok: true, ...parsed.data, modelId: model.modelId, latencyMs: response.latencyMs };
+  }
+
+  private async runTextModel(model: ModelConfigRow, prompt: string, imagePath?: string): Promise<TestModelResult> {
+    const baseUrl = model.protocol === 'gemini'
+      ? this.normalizeGeminiBaseUrl(model.baseUrl)
+      : this.normalizeOpenAiBaseUrl(model.baseUrl);
+    if (!baseUrl || !model.apiKey || !model.modelId) return { ok: false, error: '默认文本模型配置不完整' };
+    try {
+      if (model.protocol === 'gemini') {
+        return await this.testGeminiTextOrVision(baseUrl, model.apiKey, model.modelId, prompt, imagePath);
+      }
+      return await this.testVision(baseUrl, model.apiKey, model.modelId, prompt, imagePath);
+    } catch (err) {
+      return { ok: false, error: `请求失败：${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
+  private isUploadImagePath(imagePath: string): boolean {
+    const resolved = path.resolve(imagePath);
+    const uploadsDir = this.files.getPaths().uploadsDir;
+    const relative = path.relative(uploadsDir, resolved);
+    if (!imagePath || relative.startsWith('..') || path.isAbsolute(relative) || !fs.existsSync(resolved)) return false;
+    const data = this.readImageData(resolved);
+    return data.ok;
+  }
+
+  private extractStructuredJson(content: string): unknown | null {
+    const trimmed = content.trim();
+    const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const raw = fenced?.[1] || trimmed;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  private normalizeStringList(value: unknown): string[] | null {
+    if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) return null;
+    return value.map((item) => item.trim()).filter(Boolean);
+  }
+
+  private normalizeStyleResult(content: string): { ok: true; data: Omit<Extract<StyleExtractionResult, { ok: true }>, 'ok' | 'modelId' | 'latencyMs'> } | { ok: false; error: string } {
+    const value = this.extractStructuredJson(content) as Record<string, unknown> | null;
+    if (!value || typeof value.summary !== 'string' || typeof value.positivePrompt !== 'string') {
+      return { ok: false, error: '模型未返回可识别的结构化风格结果，请重试' };
+    }
+    const keywords = this.normalizeStringList(value.keywords);
+    const useCases = this.normalizeStringList(value.useCases);
+    if (!keywords || !useCases) return { ok: false, error: '模型返回的风格结果字段不完整，请重试' };
+    return { ok: true, data: { summary: value.summary.trim(), keywords, positivePrompt: value.positivePrompt.trim(), negativePrompt: typeof value.negativePrompt === 'string' ? value.negativePrompt.trim() : '', useCases } };
+  }
+
+  private normalizePromptResult(content: string): { ok: true; data: Omit<Extract<PromptConversionResult, { ok: true }>, 'ok' | 'modelId' | 'latencyMs'> } | { ok: false; error: string } {
+    const value = this.extractStructuredJson(content) as Record<string, unknown> | null;
+    if (!value || typeof value.prompt !== 'string' || typeof value.summary !== 'string') {
+      return { ok: false, error: '模型未返回可识别的结构化提示词结果，请重试' };
+    }
+    const constraints = this.normalizeStringList(value.constraints);
+    if (!constraints) return { ok: false, error: '模型返回的提示词结果字段不完整，请重试' };
+    return { ok: true, data: { prompt: value.prompt.trim(), summary: value.summary.trim(), constraints } };
   }
 
   /**
@@ -877,7 +1026,7 @@ export class AiService {
       model: modelId,
       prompt,
       n: 1,
-      response_format: 'url'
+      response_format: 'b64_json'
     };
     const sizeOpt = this.resolveSize(opts);
     if (sizeOpt) body.size = sizeOpt;
@@ -949,7 +1098,7 @@ export class AiService {
     form.append('model', modelId);
     form.append('prompt', prompt);
     form.append('image', new Blob([buffer], { type: mime }), filename);
-    form.append('response_format', 'url');
+    form.append('response_format', 'b64_json');
     const sizeOpt = this.resolveSize(opts);
     if (sizeOpt) form.append('size', sizeOpt);
     if (opts?.quality) form.append('quality', opts.quality);
@@ -1109,21 +1258,17 @@ export class AiService {
       const res = await fetch(url, { ...init, signal: controller.signal });
       const latencyMs = Date.now() - startedAt;
 
-      // 响应日志：状态码、耗时、响应体摘要（消费前克隆一份）
-      const clone = res.clone();
-      let respSummary = '';
-      try {
-        const text = await clone.text();
-        respSummary = this.truncateBase64(text, 600);
-      } catch {
-        respSummary = '<无法读取响应体>';
-      }
+      // 响应日志：状态码、耗时、响应体摘要。
+      // 仅对「文本类、体积不大」的响应克隆读取摘要（错误 JSON、视觉文本结果等）；
+      // 图片类响应（base64 内联，常达 1MB+）不再克隆读取——既省一倍内存，
+      // 也避免在响应流尚未完全缓冲时 clone().text() 失败而被吞成占位日志。
+      const respSummary = await this.summarizeResponse(res);
       const logLevel = res.ok ? 'info' : 'warn';
       this.logger.log(
         logLevel,
         `AiService:${tag}`,
         `← ${res.status} ${res.statusText} · ${latencyMs}ms`,
-        { body: respSummary }
+        respSummary
       );
 
       return { res, latencyMs };
@@ -1142,6 +1287,32 @@ export class AiService {
   }
 
   /** 截断超长 base64 串（避免日志被图片数据刷屏） */
+  /**
+   * 生成响应日志的 body 摘要。
+   * - 图片 / 二进制类响应（content-type 含 image/octet-stream，或 content-length 很大）：
+   *   不读 body，仅按长度给出占位，避免克隆大流失败被吞成「无法读取响应体」。
+   * - 文本 / JSON 类响应：克隆一份读取并截断 base64，给出可读摘要。
+   *   读取失败时把真实错误信息写进日志（而非笼统占位），便于定位。
+   */
+  private async summarizeResponse(res: Response): Promise<Record<string, string>> {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const contentLength = Number(res.headers.get('content-length') || '0');
+    const looksBinary = /image|octet-stream/i.test(contentType) || contentLength > 200_000;
+    if (looksBinary) {
+      return { body: `<二进制响应 ${contentLength > 0 ? `${contentLength} bytes` : '未知大小'}，未读取>` };
+    }
+    let respSummary = '';
+    try {
+      const clone = res.clone();
+      const text = await clone.text();
+      respSummary = this.truncateBase64(text, 600);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      respSummary = `<读取响应体失败：${reason}>`;
+    }
+    return { body: respSummary };
+  }
+
   private truncateBase64(text: string, max = 600): string {
     // 匹配长度超过 max 的连续 base64 段，替换为长度提示
     const replaced = text.replace(/[A-Za-z0-9+/]{64,}={0,2}/g, (m) => {
@@ -1214,14 +1385,15 @@ export class AiService {
   }
 
   /**
-   * 把测试生成的图片落盘到 ~/.portraitbase/data/outputs/
-   * 文件名统一为 test_<时间戳>.<ext>。落盘失败返回 undefined（不影响结果展示）。
+   * 把测试生成的图片落盘到测试图专用目录 ~/.portraitbase/data/test_outputs/
+   * 与任务/证书照产物（outputs）隔离。文件名统一为 test_<时间戳>.<ext>。
+   * 落盘失败返回 undefined（不影响结果展示）。
    */
   private saveTestImage(buf: Buffer, mimeType: string): string | undefined {
     try {
       const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? '.jpg' : '.png';
       return this.files.saveBuffer(
-        this.files.getPaths().outputsDir,
+        this.files.getPaths().testOutputsDir,
         `test_${Date.now()}${ext}`,
         buf
       );

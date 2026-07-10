@@ -295,25 +295,7 @@
               <div v-if="test.running" class="mock-empty-box mock-result-empty">
                 <UIcon name="i-lucide-loader-circle" class="mock-result-main-icon spin" />
                 <span>正在生成图片…</span>
-              </div>
-              <div v-else-if="test.result?.ok && test.result.kind === 'image'" class="mock-result-preview">
-                <img
-                  :src="`data:${test.result.mimeType || 'image/png'};base64,${test.result.content}`"
-                  alt="生成结果"
-                />
-                <div class="mock-result-actions">
-                  <span>耗时 {{ formatLatency(test.result.latencyMs) }}</span>
-                  <UButton
-                    v-if="test.result.savedPath"
-                    icon="i-lucide-folder-open"
-                    color="neutral"
-                    variant="outline"
-                    size="xs"
-                    @click="revealImage(test.result.savedPath!)"
-                  >
-                    查看文件
-                  </UButton>
-                </div>
+                <span class="mock-result-timer">已耗时 {{ formatLatency(testElapsedMs) }}</span>
               </div>
               <div v-else-if="test.result?.ok && test.result.kind === 'text'" class="mock-result-text">
                 <pre>{{ test.result.content }}</pre>
@@ -322,20 +304,33 @@
                 <UIcon name="i-lucide-circle-alert" class="mock-result-main-icon" />
                 <span>{{ test.result.error }}</span>
               </div>
-              <div v-else-if="selectedTestImage" class="mock-result-preview">
-                <img :src="selectedTestImage.dataUrl" alt="生成记录" />
-                <div class="mock-result-actions">
-                  <span>{{ selectedTestImage.modelId }}{{ selectedTestImage.providerName ? ` · ${selectedTestImage.providerName}` : '' }}</span>
-                  <UButton
-                    icon="i-lucide-folder-open"
-                    color="neutral"
-                    variant="outline"
-                    size="xs"
-                    @click="revealImage(selectedTestImage.path)"
+              <div v-else-if="previewingImage" class="mock-result-preview">
+                <button
+                  type="button"
+                  class="mock-result-image-btn"
+                  title="点击放大预览（支持缩放/旋转）"
+                  @click="openImageViewer(previewingImage.dataUrl, previewingImageSize)"
+                >
+                  <img
+                    :src="previewingImage.dataUrl"
+                    alt="生成结果"
+                    @load="onPreviewImageLoad"
+                  />
+                  <span class="mock-result-zoom-hint">
+                    <UIcon name="i-lucide-zoom-in" />
+                    点击放大
+                  </span>
+                  <span v-if="previewingImageSize" class="mock-result-size-tag">
+                    {{ previewingImageSize }}
+                  </span>
+                  <span
+                    v-if="latestLatencyText"
+                    class="mock-result-latency-tag"
                   >
-                    查看文件
-                  </UButton>
-                </div>
+                    <UIcon name="i-lucide-timer" />
+                    耗时 {{ latestLatencyText }}
+                  </span>
+                </button>
               </div>
               <div v-else class="mock-empty-box mock-result-empty">
                 <div class="mock-result-icons">
@@ -346,21 +341,63 @@
 
               <div class="mock-history-strip">
                 <div class="mock-card-head">
-                  <h3 class="mock-section-title">生成记录</h3>
-                  <UBadge color="neutral" variant="soft">{{ testImages.length }}</UBadge>
+                  <div class="mock-history-title-group">
+                    <h3 class="mock-section-title">生成记录</h3>
+                    <UBadge color="neutral" variant="soft">{{ testImages.length }}</UBadge>
+                  </div>
+                  <UButton
+                    icon="i-lucide-folder-open"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    title="在系统文件管理器中打开测试图目录"
+                    @click="openOutputsDir"
+                  >
+                    打开目录
+                  </UButton>
                 </div>
                 <div class="mock-history-scroll">
-                  <button
+                  <div
                     v-for="image in testImages"
                     :key="image.path"
-                    type="button"
                     class="mock-history-tile"
                     :class="{ active: selectedTestImage?.path === image.path }"
                     :title="image.prompt"
+                    tabindex="0"
+                    role="button"
                     @click="selectedTestImage = image"
+                    @keydown.enter="selectedTestImage = image"
                   >
                     <img :src="image.dataUrl" :alt="image.name" />
-                  </button>
+                    <div class="mock-history-tile-overlay">
+                      <button
+                        type="button"
+                        class="mock-tile-action mock-tile-action-preview"
+                        title="放大预览"
+                        @click.stop="openImageViewer(image.dataUrl)"
+                      >
+                        <UIcon name="i-lucide-eye" />
+                      </button>
+                      <button
+                        type="button"
+                        class="mock-tile-action mock-tile-action-template"
+                        title="添加到模板库"
+                        @click.stop="openAddTemplateModal(image)"
+                      >
+                        <UIcon name="i-lucide-book-plus" />
+                      </button>
+                      <button
+                        type="button"
+                        class="mock-tile-action mock-tile-action-delete"
+                        :disabled="deletingTestImageId === image.path"
+                        title="删除"
+                        @click.stop="onDeleteTestImage(image)"
+                      >
+                        <UIcon v-if="deletingTestImageId !== image.path" name="i-lucide-trash-2" />
+                        <UIcon v-else name="i-lucide-loader-circle" class="spin" />
+                      </button>
+                    </div>
+                  </div>
                   <div v-if="!testImages.length" class="mock-history-tile mock-history-tile-empty">
                     <UIcon name="i-lucide-history" class="mock-empty-icon" />
                     <span>暂无生成记录</span>
@@ -696,14 +733,117 @@
         </div>
       </template>
     </UModal>
+
+    <!-- 添加测试生成图到模板库 -->
+    <UModal v-model:open="addTemplateModalOpen" title="添加到模板库" :ui="{ content: 'max-w-lg' }">
+      <template #body>
+        <form class="model-form" @submit.prevent="onSubmitTemplateFromTestImage">
+          <div v-if="templateSourceImage" class="template-source-card">
+            <img :src="templateSourceImage.dataUrl" :alt="templateSourceImage.name" />
+            <div class="template-source-info">
+              <span class="template-source-label">生成提示词</span>
+              <p>{{ templateSourceImage.prompt || '无提示词' }}</p>
+              <span class="template-source-model">模型：{{ templateSourceImage.modelId || DEFAULT_TEMPLATE_MODEL_ID }}</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label">分类 <span class="required-mark">*</span></label>
+            <USelect
+              v-model="addTemplateForm.category"
+              color="neutral"
+              :items="templateCategoryItems"
+              placeholder="选择模板分类"
+              class="w-full"
+            />
+            <p v-if="addTemplateErrors.category" class="field-error">{{ addTemplateErrors.category }}</p>
+          </div>
+
+          <div class="field">
+            <label class="field-label">图片名称 <span class="required-mark">*</span></label>
+            <UInput
+              v-model="addTemplateForm.name"
+              color="neutral"
+              placeholder="输入模板图片名称"
+              class="w-full"
+            />
+            <p v-if="addTemplateErrors.name" class="field-error">{{ addTemplateErrors.name }}</p>
+          </div>
+
+          <div class="field">
+            <label class="field-label">标签</label>
+            <UTextarea
+              v-model="addTemplateForm.tags"
+              color="neutral"
+              :rows="2"
+              placeholder="可用逗号、顿号或换行分隔多个标签"
+              class="w-full"
+              :ui="{ base: 'resize-y' }"
+            />
+            <div v-if="parseTemplateTagInput(addTemplateForm.tags).length" class="template-tag-list">
+              <span v-for="tag in parseTemplateTagInput(addTemplateForm.tags)" :key="tag" class="template-tag-chip">{{ tag }}</span>
+            </div>
+          </div>
+
+          <p v-if="addTemplateError" class="form-error">{{ addTemplateError }}</p>
+        </form>
+      </template>
+
+      <template #footer>
+        <div class="modal-footer">
+          <UButton color="neutral" variant="ghost" :disabled="addTemplateSubmitting" @click="addTemplateModalOpen = false">取消</UButton>
+          <UButton color="primary" :loading="addTemplateSubmitting" @click="onSubmitTemplateFromTestImage">确认添加</UButton>
+        </div>
+      </template>
+    </UModal>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { api as viewerApi } from 'v-viewer';
 import type { ModelCategory, ModelConfig, Provider, ProviderProtocol } from '../types/window';
 
 type SelectItem<T extends string> = { label: string; value: T };
+
+/**
+ * 命令式弹出图片查看器（v-viewer）：支持滚轮缩放、拖拽平移、旋转、翻转、全屏。
+ * 单图模式（无画廊翻页），深色背景。标题显示图片尺寸（如「1024 × 1024」），不显示文件名。
+ * 优先用已缓存的尺寸；缺省时用 Image 预加载拿自然尺寸后再弹出（失败则无标题）。
+ */
+async function openImageViewer(src: string, cachedSize?: string) {
+  let title: string | false = cachedSize || false;
+  if (!title) {
+    try {
+      const dims = await new Promise<{ w: number; h: number } | null>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+      if (dims) title = `${dims.w} × ${dims.h}`;
+    } catch {
+      /* 取尺寸失败：无标题 */
+    }
+  }
+  viewerApi({
+    images: [src],
+    options: { title, navbar: false, initialViewIndex: 0 }
+  });
+}
+
+/** 当前预览图的自然尺寸文本（如「1024 × 1024」），随预览图切换而更新 */
+const previewingImageSize = ref<string | null>(null);
+
+/** 预览图 <img> 加载完成时，记录其自然尺寸用于右下角标签与 viewer 标题 */
+function onPreviewImageLoad(e: Event) {
+  const img = e.target as HTMLImageElement;
+  if (img.naturalWidth && img.naturalHeight) {
+    previewingImageSize.value = `${img.naturalWidth} × ${img.naturalHeight}`;
+  } else {
+    previewingImageSize.value = null;
+  }
+}
 
 const CATEGORY_ITEMS: SelectItem<ModelCategory>[] = [
   { label: '文本对话', value: 'image-recognition' },
@@ -718,6 +858,20 @@ const PROTOCOL_ITEMS: SelectItem<ProviderProtocol>[] = [
 const categoryItems = CATEGORY_ITEMS;
 const protocolItems = PROTOCOL_ITEMS;
 
+const TEMPLATE_CATEGORY_ORDER = [
+  '职业形象',
+  '标准证件',
+  '毕业记念',
+  '宝宝写真',
+  '生活写真',
+  '动漫卡通',
+  '国风古风'
+] as const;
+type TemplateCategory = (typeof TEMPLATE_CATEGORY_ORDER)[number] | (string & {});
+type TemplateCategoryItem = { label: string; value: TemplateCategory };
+type TemplateRow = { category?: string };
+const DEFAULT_TEMPLATE_MODEL_ID = 'gpt-image-2';
+
 /* ---------- 设置页分区 ---------- */
 type SettingsSection = 'models' | 'model-test' | 'general' | 'about';
 const SECTIONS: { value: SettingsSection; label: string; icon: string }[] = [
@@ -728,7 +882,9 @@ const SECTIONS: { value: SettingsSection; label: string; icon: string }[] = [
 ];
 const activeSection = ref<SettingsSection>('models');
 
-const mockPrompt = ref('');
+// 预填一段用于测试模型图像生成能力的提示词
+const DEFAULT_TEST_PROMPT = '一只可爱的橘猫坐在木质窗台上，午后阳光斜射，毛发细节清晰可见，电影级光影，浅景深背景虚化，8K 高清写实摄影，专业人像镜头质感';
+const mockPrompt = ref(DEFAULT_TEST_PROMPT);
 type MockAspectRatio = '1:1' | '3:2' | '2:3' | '4:3' | '3:4' | '16:9' | '9:16' | 'auto';
 type MockQuality = 'low' | 'medium' | 'high';
 type MockResolution = '1k' | '2k' | '4k';
@@ -750,6 +906,21 @@ type TestImageRecord = {
 };
 const testImages = ref<TestImageRecord[]>([]);
 const selectedTestImage = ref<TestImageRecord | null>(null);
+const deletingTestImageId = ref<string | null>(null);
+const templateCategoryItems = ref<TemplateCategoryItem[]>(TEMPLATE_CATEGORY_ORDER.map((category) => ({ label: category, value: category })));
+const addTemplateModalOpen = ref(false);
+const templateSourceImage = ref<TestImageRecord | null>(null);
+const addTemplateSubmitting = ref(false);
+const addTemplateError = ref<string | null>(null);
+const addTemplateForm = reactive({
+  category: TEMPLATE_CATEGORY_ORDER[0] as TemplateCategory,
+  name: '',
+  tags: ''
+});
+const addTemplateErrors = reactive({
+  category: '',
+  name: ''
+});
 const mockAspectItems: { label: string; value: MockAspectRatio }[] = [
   { label: '1:1', value: '1:1' },
   { label: '3:2', value: '3:2' },
@@ -1111,8 +1282,36 @@ function maskKey(key: string): string {
 }
 
 /** 格式化耗时：统一显示为分钟 */
+/** 把单次生成的耗时格式化为「12.3s」或「1m05s」 */
 function formatLatency(ms: number): string {
-  return `${(ms / 60_000).toFixed(2)}分钟`;
+  if (!Number.isFinite(ms) || ms < 0) return '-';
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSec = Math.round(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}m${s.toString().padStart(2, '0')}s`;
+}
+
+/** 生成进行中的累计耗时（毫秒），用于「已耗时」实时显示 */
+const testStartTime = ref<number | null>(null);
+const testElapsedMs = ref(0);
+let testTimerId: ReturnType<typeof setInterval> | null = null;
+
+function startTestTimer() {
+  stopTestTimer();
+  testStartTime.value = Date.now();
+  testElapsedMs.value = 0;
+  testTimerId = setInterval(() => {
+    if (testStartTime.value != null) testElapsedMs.value = Date.now() - testStartTime.value;
+  }, 100);
+}
+
+function stopTestTimer() {
+  if (testTimerId != null) {
+    clearInterval(testTimerId);
+    testTimerId = null;
+  }
+  testStartTime.value = null;
 }
 
 const models = ref<ModelConfig[]>([]);
@@ -1512,6 +1711,23 @@ async function onDeleteProvider(p: Provider) {
 const outputsDirPath = ref('');
 const hasTestImages = ref(false);
 
+async function loadTemplateCategoryItems() {
+  try {
+    const config = (await window.portraitbase.listConfig()) as { templates?: TemplateRow[] };
+    const customCategories = Array.from(new Set(
+      (config.templates ?? [])
+        .map((row) => row.category?.trim())
+        .filter((category): category is string => Boolean(category) && !TEMPLATE_CATEGORY_ORDER.includes(category as (typeof TEMPLATE_CATEGORY_ORDER)[number]))
+    )).sort((a, b) => a.localeCompare(b, 'zh'));
+    templateCategoryItems.value = [
+      ...TEMPLATE_CATEGORY_ORDER.map((category) => ({ label: category, value: category })),
+      ...customCategories.map((category) => ({ label: category, value: category as TemplateCategory }))
+    ];
+  } catch (err) {
+    console.error('[SettingsPage] 加载模板分类失败：', err);
+  }
+}
+
 async function refreshTestImages() {
   try {
     const [dirRes, rows] = await Promise.all([
@@ -1544,7 +1760,14 @@ async function refreshTestImages() {
     console.error('[SettingsPage] 加载测试生成记录失败：', err);
   }
 }
-onMounted(refreshTestImages);
+onMounted(() => {
+  refreshTestImages();
+  loadTemplateCategoryItems();
+});
+onUnmounted(() => {
+  // 离开页面时清理计时器，避免内存泄漏
+  stopTestTimer();
+});
 
 async function openOutputsDir() {
   // 路径可能尚未加载，实时拉取一次兜底
@@ -1692,6 +1915,41 @@ const selectedWorkbenchModel = computed(
 const canRunWorkbench = computed(() => {
   const count = Number(mockCount.value);
   return !test.running && !test.uploading && !!selectedWorkbenchModel.value && !!mockPrompt.value.trim() && count >= 1;
+});
+
+/**
+ * 结果展示区当前要显示的图片记录。
+ * 优先级：用户从历史记录中主动选中的项 > 刚生成成功的 test.result（回退）。
+ * 这样点击「预览」切换历史图时，结果区会真正跟随切换，
+ * 而不会被 test.result 这个「最后一次生成」分支长期占住。
+ */
+const previewingImage = computed<TestImageRecord | null>(() => {
+  if (selectedTestImage.value) return selectedTestImage.value;
+  if (test.result?.ok && test.result.kind === 'image') {
+    return {
+      id: 'latest',
+      name: '生成结果',
+      path: test.result.savedPath || '',
+      dataUrl: `data:${test.result.mimeType || 'image/png'};base64,${test.result.content}`,
+      prompt: mockPrompt.value,
+      modelId: selectedWorkbenchModel.value?.modelId || '',
+      providerName: '',
+      createdAt: new Date().toISOString()
+    };
+  }
+  return null;
+});
+
+/**
+ * 结果区「生成耗时」文案：仅在显示刚生成成功的 test.result（而非用户选中的历史图）时才有意义。
+ * 历史图没有耗时数据，故此时返回 null（不显示耗时标签）。
+ */
+const latestLatencyText = computed(() => {
+  if (selectedTestImage.value) return null;
+  if (test.result?.ok && test.result.kind === 'image' && typeof test.result.latencyMs === 'number') {
+    return formatLatency(test.result.latencyMs);
+  }
+  return null;
 });
 
 /** 切换供应商时清空已选模型 */
@@ -1963,6 +2221,7 @@ async function runWorkbenchGenerate() {
   test.running = true;
   test.result = null;
   selectedTestImage.value = null;
+  startTestTimer();
 
   try {
     for (let index = 0; index < count; index += 1) {
@@ -1996,7 +2255,116 @@ async function runWorkbenchGenerate() {
       error: err instanceof Error ? `生成失败：${err.message}` : '生成失败，请重试。'
     };
   } finally {
+    stopTestTimer();
     test.running = false;
+  }
+}
+
+function parseTemplateTagInput(input: string): string[] {
+  return Array.from(new Set(input.split(/[,，、\n]/).map((tag) => tag.trim()).filter(Boolean)));
+}
+
+function resetAddTemplateForm() {
+  templateSourceImage.value = null;
+  addTemplateForm.category = templateCategoryItems.value[0]?.value ?? TEMPLATE_CATEGORY_ORDER[0];
+  addTemplateForm.name = '';
+  addTemplateForm.tags = '';
+  addTemplateErrors.category = '';
+  addTemplateErrors.name = '';
+  addTemplateError.value = null;
+}
+
+watch(addTemplateModalOpen, (open) => {
+  if (!open && !addTemplateSubmitting.value) resetAddTemplateForm();
+});
+
+function getTemplateDefaultName(image: TestImageRecord) {
+  return (image.name || '测试生成图').replace(/\.[^.]+$/, '');
+}
+
+function sanitizeTemplateFileName(name: string) {
+  const normalized = name.trim().replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_');
+  return normalized || 'template';
+}
+
+async function dataUrlToImageBytes(dataUrl: string) {
+  const res = await fetch(dataUrl);
+  if (!res.ok) throw new Error('图片数据读取失败');
+  const blob = await res.blob();
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const mimeType = blob.type || dataUrl.match(/^data:([^;]+);/)?.[1] || 'image/png';
+  return { bytes, mimeType };
+}
+
+function openAddTemplateModal(image: TestImageRecord) {
+  templateSourceImage.value = image;
+  addTemplateForm.category = templateCategoryItems.value[0]?.value ?? TEMPLATE_CATEGORY_ORDER[0];
+  addTemplateForm.name = getTemplateDefaultName(image);
+  addTemplateForm.tags = '';
+  addTemplateErrors.category = '';
+  addTemplateErrors.name = '';
+  addTemplateError.value = null;
+  addTemplateModalOpen.value = true;
+  void loadTemplateCategoryItems();
+}
+
+function validateAddTemplateForm() {
+  addTemplateErrors.category = addTemplateForm.category ? '' : '请选择分类';
+  addTemplateErrors.name = addTemplateForm.name.trim() ? '' : '请输入图片名称';
+  return !addTemplateErrors.category && !addTemplateErrors.name;
+}
+
+async function onSubmitTemplateFromTestImage() {
+  if (addTemplateSubmitting.value) return;
+  addTemplateError.value = null;
+  if (!templateSourceImage.value) {
+    addTemplateError.value = '请选择要添加的生成图';
+    return;
+  }
+  if (!validateAddTemplateForm()) return;
+
+  addTemplateSubmitting.value = true;
+  try {
+    const source = templateSourceImage.value;
+    const name = addTemplateForm.name.trim();
+    const { bytes, mimeType } = await dataUrlToImageBytes(source.dataUrl);
+    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? '.jpg' : '.png';
+    const imageRes = await window.portraitbase.saveTemplateImage({
+      bytes,
+      fileName: `${sanitizeTemplateFileName(name)}${ext}`,
+      mimeType
+    });
+    if (!imageRes.ok) {
+      addTemplateError.value = imageRes.error || '图片保存失败';
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const templateRes = await window.portraitbase.saveTemplate({
+      id: `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      category: addTemplateForm.category,
+      name,
+      params: {},
+      prompt: source.prompt,
+      sampleImages: [imageRes.path],
+      coverImage: imageRes.path,
+      modelId: source.modelId?.trim() || DEFAULT_TEMPLATE_MODEL_ID,
+      tags: parseTemplateTagInput(addTemplateForm.tags),
+      enabled: 1,
+      createdAt: now
+    });
+    if (!templateRes.ok) {
+      addTemplateError.value = '模板保存失败';
+      return;
+    }
+
+    addTemplateModalOpen.value = false;
+    resetAddTemplateForm();
+  } catch (err) {
+    console.error('[SettingsPage] 添加到模板库失败：', err);
+    addTemplateError.value = err instanceof Error ? err.message : '添加失败，请重试';
+  } finally {
+    addTemplateSubmitting.value = false;
   }
 }
 
@@ -2005,6 +2373,37 @@ async function revealImage(filePath: string) {
     await window.portraitbase.revealFile(filePath);
   } catch (err) {
     console.error('[SettingsPage] revealFile 失败：', err);
+  }
+}
+
+/** 删除一条测试生成图：确认后调用主进程删文件+DB，乐观更新列表与当前选中项 */
+async function onDeleteTestImage(image: TestImageRecord) {
+  if (deletingTestImageId.value) return;
+  if (!window.confirm('确认删除这张测试生成图？删除后不可恢复。')) return;
+  deletingTestImageId.value = image.path;
+  const wasSelected = selectedTestImage.value?.path === image.path;
+  // 乐观删除，体验更顺
+  const prevIndex = testImages.value.findIndex((item) => item.path === image.path);
+  testImages.value = testImages.value.filter((item) => item.path !== image.path);
+  try {
+    const res = await window.portraitbase.deleteTestImage(image.path);
+    if (!res.ok) {
+      console.error('[SettingsPage] 删除测试生成图失败：', res.error);
+      // 失败则回滚列表
+      await refreshTestImages();
+      return;
+    }
+    // 修正选中项：被删的是当前选中 → 取相邻项；否则保持不变
+    if (wasSelected) {
+      const next = testImages.value[Math.min(prevIndex, testImages.value.length - 1)] || null;
+      selectedTestImage.value = next;
+    }
+    hasTestImages.value = testImages.value.length > 0;
+  } catch (err) {
+    console.error('[SettingsPage] 删除测试生成图异常：', err);
+    await refreshTestImages();
+  } finally {
+    deletingTestImageId.value = null;
   }
 }
 </script>
@@ -3138,6 +3537,77 @@ async function revealImage(filePath: string) {
   font-size: var(--font-size-sm);
 }
 
+.template-source-card {
+  display: grid;
+  grid-template-columns: calc(var(--space-xl) * 3) minmax(0, 1fr);
+  gap: var(--space-md);
+  align-items: stretch;
+  padding: var(--space-sm);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+}
+
+.template-source-card img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-input);
+}
+
+.template-source-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.template-source-label {
+  color: var(--color-text-label);
+  font-size: var(--font-size-xs);
+}
+
+.template-source-info p {
+  margin: 0;
+  max-height: calc(var(--space-xl) * 4);
+  overflow: auto;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.template-source-model {
+  color: var(--color-text-hint);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.template-tag-chip {
+  max-width: 100%;
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .modal-footer {
   display: flex;
   justify-content: flex-end;
@@ -3310,7 +3780,7 @@ async function revealImage(filePath: string) {
 
 .mock-result-empty {
   flex: 1 1 auto;
-  min-height: 520px;
+  min-height: 380px;
   flex-direction: column;
   gap: var(--space-lg);
 }
@@ -3343,7 +3813,7 @@ async function revealImage(filePath: string) {
 .mock-result-preview,
 .mock-result-text {
   flex: 1 1 auto;
-  min-height: 520px;
+  min-height: 380px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-border-default);
   background: var(--color-bg-panel);
@@ -3355,11 +3825,88 @@ async function revealImage(filePath: string) {
   flex-direction: column;
 }
 
-.mock-result-preview img {
+/* 点击放大预览的图片容器 */
+.mock-result-image-btn {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.mock-result-image-btn img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
   object-fit: contain;
+}
+
+/* hover 时浮现的「点击放大」提示 */
+.mock-result-zoom-hint {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-md);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-md);
+  background: rgba(5, 0, 16, 0.7);
+  color: #fff;
+  font-size: var(--font-size-sm);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+
+.mock-result-image-btn:hover .mock-result-zoom-hint,
+.mock-result-image-btn:focus-visible .mock-result-zoom-hint {
+  opacity: 1;
+}
+
+/* 结果区图片右下角尺寸标签 */
+.mock-result-size-tag {
+  position: absolute;
+  right: var(--space-sm);
+  bottom: var(--space-sm);
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: rgba(5, 0, 16, 0.7);
+  color: #fff;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* 结果区图片左下角生成耗时标签 */
+.mock-result-latency-tag {
+  position: absolute;
+  left: var(--space-sm);
+  bottom: var(--space-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: rgba(5, 0, 16, 0.7);
+  color: #fff;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.mock-result-latency-tag [class*='i-lucide'] {
+  width: 12px;
+  height: 12px;
 }
 
 .mock-result-actions {
@@ -3374,10 +3921,24 @@ async function revealImage(filePath: string) {
   font-size: var(--font-size-sm);
 }
 
+.mock-result-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mock-result-action-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex: none;
+}
+
 .mock-result-text pre {
   margin: 0;
   padding: var(--space-md);
-  max-height: 520px;
+  max-height: 380px;
   overflow: auto;
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
@@ -3414,8 +3975,11 @@ async function revealImage(filePath: string) {
 }
 
 .mock-history-tile {
-  flex: 0 0 132px;
-  height: 96px;
+  position: relative;
+  /* 3:4 竖向比例 */
+  flex: 0 0 78px;
+  width: 78px;
+  height: 104px;
   border: 1px dashed var(--color-border-default);
   border-radius: var(--radius-md);
   background: var(--color-bg-panel);
@@ -3442,8 +4006,89 @@ async function revealImage(filePath: string) {
   object-fit: cover;
 }
 
+/* hover 时在右上角浮现的操作按钮（预览 / 删除） */
+.mock-history-tile-overlay {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.mock-history-tile:hover .mock-history-tile-overlay,
+.mock-history-tile:focus-within .mock-history-tile-overlay {
+  opacity: 1;
+}
+
+/* 操作按钮：深底 + 白图标，保证在任意缩略图上都清晰可见 */
+.mock-tile-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: #fff;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.mock-tile-action .icon,
+.mock-tile-action [class*='i-lucide'] {
+  width: 14px;
+  height: 14px;
+}
+
+.mock-tile-action-preview {
+  background: rgba(16, 5, 27, 0.78);
+}
+
+.mock-tile-action-preview:hover {
+  background: var(--color-accent-primary);
+}
+
+.mock-tile-action-template {
+  background: rgba(16, 5, 27, 0.78);
+}
+
+.mock-tile-action-template:hover {
+  background: var(--color-accent-primary);
+}
+
+.mock-tile-action-delete {
+  background: rgba(16, 5, 27, 0.78);
+}
+
+.mock-tile-action-delete:hover {
+  background: var(--color-error);
+}
+
+.mock-tile-action:disabled {
+  cursor: progress;
+  opacity: 0.85;
+}
+
 .mock-history-tile-empty {
   flex-direction: column;
+}
+
+.mock-history-title-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+/* 生成进行中「已耗时」文字 */
+.mock-result-timer {
+  color: var(--color-text-hint);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .mock-footer-action {

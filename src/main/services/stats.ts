@@ -135,6 +135,11 @@ export class StatsService {
         if (row.taskCategory === 'workshop-reference') display = '参考图生成';
         else if (row.taskCategory === 'certificate' && !row.templateCategory) display = '证件照';
         else if (row.taskCategory === 'workshop-template' && !row.templateCategory) display = '未分类模板';
+        else if (row.taskCategory === 'workshop-photo-restoration') display = '高清修复';
+        else if (row.taskCategory === 'workshop-hairstyle-grid') display = '发型设计';
+        else if (row.taskCategory === 'workshop-emoji-grid') display = '表情包设计';
+        else if (row.taskCategory === 'workshop-avatar-grid') display = '头像设计';
+        else if (row.taskCategory === 'workshop-outfit-change') display = '换装';
         return { category: display, count: row.c };
       });
 

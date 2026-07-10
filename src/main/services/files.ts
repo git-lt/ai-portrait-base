@@ -10,6 +10,7 @@ export type AppPaths = {
   uploadsDir: string;
   outputsDir: string;
   templatesDir: string;
+  testOutputsDir: string;
 };
 
 export class FileService {
