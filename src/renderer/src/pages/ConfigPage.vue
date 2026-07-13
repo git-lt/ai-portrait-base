@@ -23,12 +23,12 @@
         </template>
         <template v-else-if="generationMode === 'reference'">
           <div class="group">
-            <UFileUpload v-if="!refPreviewUrl && !uploadStage" v-model="refFile" accept="image/jpeg,image/png" label="拖拽或点击上传参考图" variant="area" :multiple="false" :file-delete="false" class="ref-uploader" :ui="{ root: 'w-[384px] aspect-[3/4] rounded-[var(--radius-lg)] overflow-hidden', base: 'h-full w-full flex items-center justify-center !border-dashed !border-[var(--upload-border)] !bg-[image:var(--upload-gradient)] !rounded-[var(--radius-lg)]', label: '!text-base !font-semibold', leading: '!mb-3' }">
+            <UFileUpload v-if="!refPreviewUrl && !uploadStage" v-model="refFile" :accept="ACCEPTED_IMAGE_TYPES" label="拖拽、粘贴或点击上传参考图" variant="area" :multiple="false" :file-delete="false" class="ref-uploader" :ui="{ root: 'w-[384px] aspect-[3/4] rounded-[var(--radius-lg)] overflow-hidden', base: 'h-full w-full flex items-center justify-center !border-dashed !border-[var(--upload-border)] !bg-[image:var(--upload-gradient)] !rounded-[var(--radius-lg)]', label: '!text-base !font-semibold', leading: '!mb-3' }">
               <template #leading><UIcon name="i-lucide-cloud-upload" class="upload-cloud-icon" /></template>
-              <template #description><span class="upload-desc">支持 JPG / PNG 格式，大小不超过 10MB</span></template>
+              <template #description><span class="upload-desc">支持 {{ IMAGE_FORMAT_LABEL }} 格式，大小不超过 10MB</span></template>
             </UFileUpload>
             <div v-else-if="uploadStage" class="ref-frame"><span class="spinner" /><span class="progress-text">{{ stageText }}</span></div>
-            <div v-else class="ref-preview-wrap"><img v-if="refPreviewUrl" :src="refPreviewUrl" class="ref-preview" alt="参考图" /><button class="replace-btn" @click="triggerReplace"><RefreshIcon class="replace-icon" /><span>替换图片</span></button><input ref="replaceInputRef" type="file" accept="image/jpeg,image/png" class="hidden-upload" @change="onReplaceInput" /></div>
+            <div v-else class="ref-preview-wrap"><img v-if="refPreviewUrl" :src="refPreviewUrl" class="ref-preview" alt="参考图" /><button class="replace-btn" @click="triggerReplace"><RefreshIcon class="replace-icon" /><span>替换图片</span></button><input ref="replaceInputRef" type="file" :accept="ACCEPTED_IMAGE_TYPES" class="hidden-upload" @change="onReplaceInput" /></div>
             <div v-if="uploadError" class="error-row"><TipsIcon class="badge-icon" /><span class="error-text">{{ uploadError }}</span></div>
           </div>
         </template>
@@ -82,6 +82,7 @@
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import { RefreshIcon, TipsIcon } from 'tdesign-icons-vue-next';
 import { compressImage, validateImage } from '../utils/imageCompress';
+import { ACCEPTED_IMAGE_TYPES, IMAGE_FORMAT_LABEL, getImageFileFromPaste, isEditablePasteTarget } from '../utils/imageUpload';
 import WorkshopGenerateForm from '../components/WorkshopGenerateForm.vue';
 import WorkshopToolNav from '../components/WorkshopToolNav.vue';
 
@@ -102,6 +103,7 @@ type TemplateRow = {
   coverImage: string | null;
   modelId: string;
   tags: string;
+  featureType?: 'legacy' | 'hairstyle' | 'emoji-pack' | 'avatar' | 'outfit';
   enabled: number;
   createdAt: string;
   updatedAt: string;
@@ -172,7 +174,7 @@ async function loadTemplates() {
   loadError.value = null;
   try {
     const config = (await window.portraitbase.listConfig()) as { templates?: TemplateRow[] };
-    const rows = config.templates ?? [];
+    const rows = (config.templates ?? []).filter((row) => (row.featureType || 'legacy') === 'legacy');
 
     const withCovers = rows.map((row) => {
       let coverPath: string | null = row.coverImage;
@@ -641,6 +643,15 @@ function onReplaceInput(e: Event) {
   input.value = '';
 }
 
+function onPaste(event: ClipboardEvent) {
+  if (generationMode.value !== 'reference' || uploadStage.value || refTaskState.value === 'running' || isEditablePasteTarget(event.target)) return;
+  const pasted = getImageFileFromPaste(event);
+  if (!pasted) return;
+
+  event.preventDefault();
+  refFile.value = pasted;
+}
+
 const canGenerateReference = computed(() => {
   if (!refSelectedBasePath.value || refTaskState.value === 'running') return false;
   return generationMode.value === 'reference' ? Boolean(refUploadedPath.value) : true;
@@ -743,11 +754,13 @@ async function revealReferenceLast() {
 
 /* ============ 生命周期 ============ */
 onMounted(() => {
+  document.addEventListener('paste', onPaste);
   void loadTemplates();
   void loadBasePhoto();
 });
 
 onUnmounted(() => {
+  document.removeEventListener('paste', onPaste);
   stopTplPolling();
   stopRefPolling();
   if (refPreviewUrl.value) URL.revokeObjectURL(refPreviewUrl.value);

@@ -1,7 +1,7 @@
 /**
  * 图片上传校验与压缩工具（渲染进程）。
  *
- * 流程：校验原始文件（大小 ≤ 10MB、格式为 JPG/PNG）→
+ * 流程：校验原始文件（大小 ≤ 10MB、格式为 JPG/PNG/WebP）→
  *      压缩到最长边 512px 的 JPEG（质量从 0.85 递减到 0.6，直到 ≤ 3MB）。
  *
  * 主进程会对最终落盘的字节再做一次大小与 magic bytes 校验，这里只负责快速反馈。
@@ -14,7 +14,7 @@ export const MAX_COMPRESSED_BYTES = 3 * 1024 * 1024;
 /** 压缩后最长边目标像素 */
 export const TARGET_LONGEST_EDGE = 512;
 
-export type ImageFormat = 'jpeg' | 'png';
+export type ImageFormat = 'jpeg' | 'png' | 'webp';
 
 export type ValidateOk = { ok: true; format: ImageFormat };
 export type ValidateErr = { ok: false; error: string };
@@ -44,6 +44,8 @@ export type CompressResult = CompressOk | CompressErr;
 // magic bytes
 const JPEG_MAGIC = [0xff, 0xd8, 0xff]; // FF D8 FF
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]; // ‰PNG....
+const RIFF_MAGIC = [0x52, 0x49, 0x46, 0x46]; // RIFF
+const WEBP_MAGIC = [0x57, 0x45, 0x42, 0x50]; // WEBP
 
 function bytesEqual(head: Uint8Array, magic: number[]): boolean {
   if (head.length < magic.length) return false;
@@ -61,7 +63,7 @@ async function readHead(file: File, n: number): Promise<Uint8Array> {
 }
 
 /**
- * 校验图片：大小 ≤ 10MB 且为 JPG/PNG（MIME + magic bytes）。
+ * 校验图片：大小 ≤ 10MB 且为 JPG/PNG/WebP（MIME + magic bytes）。
  */
 export async function validateImage(file: File): Promise<ValidateResult> {
   if (file.size > MAX_ORIGINAL_BYTES) {
@@ -69,29 +71,22 @@ export async function validateImage(file: File): Promise<ValidateResult> {
   }
 
   const mime = file.type;
-  const head = await readHead(file, 8);
+  const head = await readHead(file, 12);
+  const isJpeg = bytesEqual(head, JPEG_MAGIC);
+  const isPng = bytesEqual(head, PNG_MAGIC);
+  const isWebp = bytesEqual(head, RIFF_MAGIC) && bytesEqual(head.subarray(8, 12), WEBP_MAGIC);
+  const format = isJpeg ? 'jpeg' : isPng ? 'png' : isWebp ? 'webp' : null;
+  const mimeMatches =
+    mime === '' ||
+    (format === 'jpeg' && mime === 'image/jpeg') ||
+    (format === 'png' && mime === 'image/png') ||
+    (format === 'webp' && mime === 'image/webp');
 
-  if (mime === 'image/jpeg' || bytesEqual(head, JPEG_MAGIC)) {
-    if (mime !== '' && mime !== 'image/jpeg') {
-      return { ok: false, error: '仅支持 JPG / PNG 格式' };
-    }
-    if (!bytesEqual(head, JPEG_MAGIC)) {
-      return { ok: false, error: '仅支持 JPG / PNG 格式' };
-    }
-    return { ok: true, format: 'jpeg' };
+  if (!format || !mimeMatches) {
+    return { ok: false, error: '仅支持 JPG / PNG / WebP 格式' };
   }
 
-  if (mime === 'image/png' || bytesEqual(head, PNG_MAGIC)) {
-    if (mime !== '' && mime !== 'image/png') {
-      return { ok: false, error: '仅支持 JPG / PNG 格式' };
-    }
-    if (!bytesEqual(head, PNG_MAGIC)) {
-      return { ok: false, error: '仅支持 JPG / PNG 格式' };
-    }
-    return { ok: true, format: 'png' };
-  }
-
-  return { ok: false, error: '仅支持 JPG / PNG 格式' };
+  return { ok: true, format };
 }
 
 /** 计算缩放后尺寸（保持宽高比，最长边 = target） */

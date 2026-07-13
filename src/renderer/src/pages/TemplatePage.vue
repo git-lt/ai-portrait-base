@@ -151,10 +151,10 @@
             <UFileUpload
               v-else
               v-model="coverFile"
-              accept="image/jpeg,image/png"
+              :accept="ACCEPTED_IMAGE_TYPES"
               icon="i-lucide-cloud-upload"
-              label="点击或拖拽上传封面"
-              description="JPG / PNG，3:4 最佳"
+              label="点击、拖拽或粘贴上传封面"
+              :description="`${IMAGE_FORMAT_LABEL}，3:4 最佳`"
               variant="area"
               :multiple="false"
               :preview="false"
@@ -169,7 +169,7 @@
             <input
               ref="coverInputRef"
               type="file"
-              accept="image/jpeg,image/png"
+              :accept="ACCEPTED_IMAGE_TYPES"
               class="hidden-upload"
               @click.stop
               @change="onCoverInputChange"
@@ -269,9 +269,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { TipsIcon } from 'tdesign-icons-vue-next';
 import { compressImage, validateImage } from '../utils/imageCompress';
+import { ACCEPTED_IMAGE_TYPES, IMAGE_FORMAT_LABEL, getImageFileFromPaste, isEditablePasteTarget } from '../utils/imageUpload';
 
 const DEFAULT_TEMPLATE_MODEL_ID = 'gpt-image-2';
 
@@ -509,6 +510,15 @@ function onCoverInputChange(e: Event) {
   if (file) void processCoverFile(file);
 }
 
+function onPaste(event: ClipboardEvent) {
+  if (submitting.value || isEditablePasteTarget(event.target)) return;
+  const file = getImageFileFromPaste(event);
+  if (!file) return;
+
+  event.preventDefault();
+  void processCoverFile(file);
+}
+
 /**
  * UFileUpload 通过 v-model 同步所选 File，这里 watch 驱动处理流程。
  * 注意：UFileUpload 的 @change emit 的是合成事件，target 不是 <input>，
@@ -633,7 +643,14 @@ async function onDelete(tpl: DisplayTemplate) {
   }
 }
 
-onMounted(loadTemplates);
+onMounted(() => {
+  document.addEventListener('paste', onPaste);
+  void loadTemplates();
+});
+
+onUnmounted(() => {
+  document.removeEventListener('paste', onPaste);
+});
 </script>
 
 <style scoped>

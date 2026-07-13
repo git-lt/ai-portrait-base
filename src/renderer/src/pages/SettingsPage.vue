@@ -95,10 +95,20 @@
                       </td>
                       <td>
                         <div class="provider-models-cell">
-                          <span class="provider-count">{{ p.items.length }}</span>
                           <div v-if="p.items.length" class="provider-models-preview mono">
                             <span v-for="m in p.items" :key="m.id" class="model-inline" :class="{ 'is-default': m.isDefault }">
                               <span class="ellipsis">{{ m.modelId }}</span>
+                              <button
+                                type="button"
+                                class="icon-btn model-default-btn"
+                                :class="{ active: m.isDefault }"
+                                :title="m.isDefault ? '已是默认模型' : '设置为默认模型'"
+                                :disabled="m.isDefault || !!defaultingId"
+                                @click.stop="toggleDefault(m)"
+                              >
+                                <UIcon v-if="defaultingId === m.id" name="i-lucide-loader-circle" class="spin" />
+                                <UIcon v-else name="i-lucide-star" />
+                              </button>
                               <span v-if="m.isDefault" class="default-badge mini">默认</span>
                             </span>
                           </div>
@@ -179,7 +189,7 @@
                 <input
                   ref="imageInputRef"
                   type="file"
-                  accept="image/jpeg,image/png"
+                  :accept="ACCEPTED_IMAGE_TYPES"
                   class="hidden-input"
                   @change="onImageChange"
                 />
@@ -189,7 +199,7 @@
                 </div>
                 <div v-else class="mock-empty-box mock-reference-empty">
                   <UIcon name="i-lucide-image" class="mock-empty-icon" />
-                  <span>{{ test.uploading ? '图片处理中…' : '暂无参考图' }}</span>
+                  <span>{{ test.uploading ? '图片处理中…' : `暂无参考图，可上传或粘贴 ${IMAGE_FORMAT_LABEL}` }}</span>
                 </div>
                 <p v-if="test.uploadError" class="field-error">{{ test.uploadError }}</p>
               </div>
@@ -472,6 +482,28 @@
                 </button>
               </div>
             </div>
+          </section>
+
+          <!-- 异步生图 -->
+          <section class="setting-card">
+            <div class="setting-row">
+              <div class="setting-row-info">
+                <div class="setting-row-text">
+                  <h3 class="setting-row-title">异步生图</h3>
+                  <p class="setting-row-desc">
+                    默认关闭：调用模型生图接口，直接返回生成图片（base64）。开启后改为走异步接口提交任务并轮询生成状态。
+                  </p>
+                </div>
+              </div>
+              <div class="setting-row-actions">
+                <USwitch
+                  :model-value="asyncGen.enabled"
+                  :disabled="asyncGen.saving"
+                  @update:model-value="onAsyncGenChange"
+                />
+              </div>
+            </div>
+            <p v-if="asyncGen.error" class="row-error">{{ asyncGen.error }}</p>
           </section>
 
           <!-- 缓存清理 -->
@@ -1103,6 +1135,49 @@ function setAccent(value: string) {
   applyAccent(value);
 }
 
+/* ---------- 异步生图开关 ---------- */
+// 默认关闭：走同步模型生图接口（接口直接返回 base64 图片）
+// 开启后：走异步接口提交生图任务并轮询状态（异步链路暂未实现）
+const ASYNC_GEN_SETTING_KEY = 'async-image-generation';
+const asyncGen = reactive<{ enabled: boolean; saving: boolean; error: string | null }>({
+  enabled: false,
+  saving: false,
+  error: null
+});
+
+async function loadAsyncGen() {
+  asyncGen.error = null;
+  try {
+    const raw = await window.portraitbase.getSetting(ASYNC_GEN_SETTING_KEY);
+    asyncGen.enabled = raw === '1';
+  } catch (err) {
+    console.error('[SettingsPage] 读取异步生图开关失败：', err);
+    asyncGen.error = '读取失败，请重启应用后重试';
+  }
+}
+
+async function onAsyncGenChange(value: boolean) {
+  if (asyncGen.saving) return;
+  asyncGen.saving = true;
+  asyncGen.error = null;
+  try {
+    const res = await window.portraitbase.setSetting({
+      key: ASYNC_GEN_SETTING_KEY,
+      value: value ? '1' : '0'
+    });
+    if (!res.ok) {
+      asyncGen.error = res.error || '保存失败';
+      return;
+    }
+    asyncGen.enabled = value;
+  } catch (err) {
+    console.error('[SettingsPage] 保存异步生图开关失败：', err);
+    asyncGen.error = '保存失败，请重启应用后重试';
+  } finally {
+    asyncGen.saving = false;
+  }
+}
+
 /* ---------- 缓存清理 ---------- */
 const cache = reactive<{
   stats: {
@@ -1266,9 +1341,10 @@ onMounted(() => {
       localStorage.setItem(ACCENT_STORAGE_KEY, detected);
     }
   }
-  // 加载缓存统计与输出目录
+  // 加载缓存统计、输出目录与异步生图开关
   loadCacheStats();
   loadOutputPath();
+  loadAsyncGen();
 });
 
 function categoryLabel(value: ModelCategory): string {
@@ -1761,10 +1837,12 @@ async function refreshTestImages() {
   }
 }
 onMounted(() => {
+  document.addEventListener('paste', onPaste);
   refreshTestImages();
   loadTemplateCategoryItems();
 });
 onUnmounted(() => {
+  document.removeEventListener('paste', onPaste);
   // 离开页面时清理计时器，避免内存泄漏
   stopTestTimer();
 });
@@ -1847,6 +1925,7 @@ async function toggleDefault(m: ModelConfig) {
 
 /* ---------- 模型测试 ---------- */
 import { compressImage, validateImage } from '../utils/imageCompress';
+import { ACCEPTED_IMAGE_TYPES, IMAGE_FORMAT_LABEL, getImageFileFromPaste, isEditablePasteTarget } from '../utils/imageUpload';
 
 type TestOkResult = {
   ok: true;
@@ -2066,12 +2145,7 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
-async function onImageChange(e: Event) {
-  const input = e.target as HTMLInputElement;
-  const f = input.files?.[0];
-  input.value = ''; // 允许重复选择同一文件
-  if (!f) return;
-
+async function uploadTestImage(f: File) {
   // 清理上一张
   test.uploadError = null;
   if (test.imagePath) {
@@ -2137,6 +2211,22 @@ async function onImageChange(e: Event) {
   test.imageName = f.name;
 }
 
+async function onImageChange(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  input.value = ''; // 允许重复选择同一文件
+  if (f) await uploadTestImage(f);
+}
+
+function onPaste(event: ClipboardEvent) {
+  if (activeSection.value !== 'model-test' || test.uploading || test.running || isEditablePasteTarget(event.target)) return;
+  const pasted = getImageFileFromPaste(event);
+  if (!pasted) return;
+
+  event.preventDefault();
+  void uploadTestImage(pasted);
+}
+
 async function clearImage() {
   if (test.imagePath) {
     await window.portraitbase.deleteUpload(test.imagePath);
@@ -2188,10 +2278,6 @@ async function runTest() {
           }
         : undefined
     });
-    // 刷新测试图片列表（更新「打开文件夹」入口可见性）
-    if (test.result?.ok && test.result.kind === 'image' && test.result.savedPath) {
-      await refreshTestImages();
-    }
   } catch (err) {
     console.error('[SettingsPage] testModel 失败：', err);
     test.result = {
@@ -2199,7 +2285,12 @@ async function runTest() {
       error: '测试失败：主进程通道未就绪，请完全重启应用（npm run dev）后再试。'
     };
   } finally {
+    // 先解除「生成中」，让结果（test.result 已带 base64）立即渲染，
+    // 历史列表刷新延后到后台异步执行，避免拖慢首屏。
     test.running = false;
+  }
+  if (test.result?.ok && test.result.kind === 'image' && test.result.savedPath) {
+    await refreshTestImages();
   }
 }
 
@@ -2242,12 +2333,6 @@ async function runWorkbenchGenerate() {
       });
       if (!test.result.ok) break;
     }
-    if (test.result?.ok && test.result.kind === 'image') {
-      await refreshTestImages();
-      if (test.result.savedPath) {
-        selectedTestImage.value = testImages.value.find((item) => item.path === test.result?.savedPath) || null;
-      }
-    }
   } catch (err) {
     console.error('[SettingsPage] workbench generate 失败：', err);
     test.result = {
@@ -2255,8 +2340,20 @@ async function runWorkbenchGenerate() {
       error: err instanceof Error ? `生成失败：${err.message}` : '生成失败，请重试。'
     };
   } finally {
+    // 生成一结束就立刻解除「生成中」状态：
+    // test.result 已携带 base64，结果区可马上渲染刚生成的图片，
+    // 无需等待历史列表刷新（refreshTestImages 会重新读取所有测试图，较慢）。
     stopTestTimer();
     test.running = false;
+  }
+
+  // 历史记录刷新在后台异步进行，不阻塞结果首屏展示。
+  // 完成后再把「选中项」指向刚生成的图，使历史条同步高亮。
+  if (test.result?.ok && test.result.kind === 'image') {
+    await refreshTestImages();
+    if (test.result.savedPath) {
+      selectedTestImage.value = testImages.value.find((item) => item.path === test.result?.savedPath) || null;
+    }
   }
 }
 
@@ -2972,20 +3069,6 @@ async function onDeleteTestImage(image: TestImageRecord) {
   color: var(--color-text-hint);
 }
 
-.provider-count {
-  flex: none;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-hint);
-  min-width: 20px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--radius-full);
-  background: var(--color-bg-card);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .provider-edit {
   flex: none;
 }
@@ -3277,6 +3360,14 @@ async function onDeleteTestImage(image: TestImageRecord) {
 
 .model-inline.is-default {
   color: var(--color-text-primary);
+}
+
+.model-default-btn {
+  flex: none;
+}
+
+.model-default-btn.active {
+  color: var(--color-success);
 }
 
 .default-badge.mini {

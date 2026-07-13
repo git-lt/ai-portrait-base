@@ -16,10 +16,8 @@ type PromptConversionMode = 'general' | 'portrait';
 type StyleExtractionResult =
   | {
       ok: true;
-      summary: string;
-      keywords: string[];
-      positivePrompt: string;
-      negativePrompt: string;
+      styleName: string;
+      styleDescription: string;
       useCases: string[];
       modelId: string;
       latencyMs: number;
@@ -244,8 +242,11 @@ type HistoryItem = {
   id: string;
   category: string;
   displayCategory: string;
+  displayFeatureType: 'legacy' | 'hairstyle' | 'emoji-pack' | 'avatar' | 'outfit';
   templateId: string;
   templateName: string | null;
+  templateCategory: string | null;
+  templateFeatureType: 'legacy' | 'hairstyle' | 'emoji-pack' | 'avatar' | 'outfit' | null;
   outputPath: string;
   params: string;
   createdAt: string;

@@ -510,10 +510,34 @@ export function registerIpcHandlers(deps: {
     } else if (category === 'workshop-photo-restoration') {
       const mode = params.mode === 'old-photo-restoration' ? 'old-photo-restoration' : 'photo-enhancement';
       const lightPortraitEnhancement = mode === 'photo-enhancement' && params.lightPortraitEnhancement === true;
+      const rawRepairModes = Array.isArray(params.repairModes) ? params.repairModes : [params.repairMode];
+      const repairModes = mode === 'old-photo-restoration'
+        ? rawRepairModes.filter((item): item is 'colorize' | 'scratch-denoise' => item === 'colorize' || item === 'scratch-denoise')
+        : [];
+      if (mode === 'old-photo-restoration' && repairModes.length === 0) repairModes.push('colorize');
+      const denoiseLevel = mode === 'old-photo-restoration' && params.denoiseLevel === 'light'
+        ? 'light'
+        : mode === 'old-photo-restoration' && params.denoiseLevel === 'deep'
+          ? 'deep'
+          : 'medium';
+      const oldPhotoRepairPrompt = [
+        repairModes.includes('colorize')
+          ? '对黑白或褪色老照片进行自然可信的彩色化，还原真实肤色、服装和场景色彩。'
+          : '',
+        repairModes.includes('scratch-denoise')
+          ? '重点去除旧照片中的噪点、污点、轻中度划痕、折痕和压缩伪影，提升清晰度与细节。'
+          : '',
+        !repairModes.includes('colorize') ? '不主动改变原始色彩风格，不强制上色。' : ''
+      ].filter(Boolean).join('');
+      const denoisePrompt = denoiseLevel === 'light'
+        ? '降噪等级：轻度降噪，保留原始颗粒和年代质感。'
+        : denoiseLevel === 'deep'
+          ? '降噪等级：深度降噪和划痕修复，但避免蜡像感、过度磨皮和虚构细节。'
+          : '降噪等级：中度降噪，平衡清晰度与自然纹理。';
       payload.templateId = mode;
-      payload.params = { ...params, mode, lightPortraitEnhancement, prompt: mode === 'old-photo-restoration'
-        ? '修复旧照片的清晰度、轻微模糊、噪点、污点、折痕与色彩，严格保持原始人物、构图和内容，不要重绘成不同人物。'
-        : `提升照片清晰度、细节、自然降噪、曝光与色彩。${lightPortraitEnhancement ? '允许轻度自然肤色与面部观感优化。' : '不要进行任何美颜。'} 禁止瘦脸、改五官、改变年龄或过度磨皮。` };
+      payload.params = { ...params, mode, lightPortraitEnhancement, repairModes, denoiseLevel, prompt: mode === 'old-photo-restoration'
+        ? `${oldPhotoRepairPrompt}${denoisePrompt}严格保持原始人物、面部身份、构图、服装、背景和内容，不要重绘成不同人物，不要添加额外人物、文字或水印。`
+        : `提升照片清晰度、细节、自然降噪、曝光与色彩。${lightPortraitEnhancement ? '允许轻度皮肤美白、轻度磨皮，并自然优化肤色与面部观感。' : '不要进行任何美颜。'} 禁止瘦脸、改五官、改变年龄或过度磨皮。` };
     }
     if (!payload.templateId || !payload.inputPath || !payload.params) return { ok: false as const, error: '任务参数不完整' };
     logger.info('create-task', '任务创建', { category, templateId: payload.templateId });
@@ -534,7 +558,8 @@ export function registerIpcHandlers(deps: {
         t.finishedAt,
         h.title,
         tpl.name AS templateName,
-        tpl.category AS templateCategory
+        tpl.category AS templateCategory,
+        tpl.featureType AS templateFeatureType
       FROM tasks t
       LEFT JOIN history h ON h.taskId = t.id
       LEFT JOIN templates tpl ON tpl.id = t.templateId
@@ -553,19 +578,33 @@ export function registerIpcHandlers(deps: {
       title: string | null;
       templateName: string | null;
       templateCategory: string | null;
+      templateFeatureType: string | null;
     }>;
 
     return rows.map((row) => {
       let displayCategory = row.templateCategory || row.category || '未分类';
+      let displayFeatureType = row.templateFeatureType || 'legacy';
       if (row.category === 'workshop-reference') displayCategory = '参考图生成';
       if (row.category === 'certificate' && !row.templateCategory) displayCategory = '证件照';
       if (row.category === 'workshop-template' && !row.templateCategory) displayCategory = '未分类模板';
       if (row.category === 'workshop-photo-restoration') displayCategory = '高清修复';
-      if (row.category === 'workshop-hairstyle-grid') displayCategory = '发型设计';
-      if (row.category === 'workshop-emoji-grid') displayCategory = '表情包设计';
-      if (row.category === 'workshop-avatar-grid') displayCategory = '头像设计';
-      if (row.category === 'workshop-outfit-change') displayCategory = '换装';
-      return { ...row, displayCategory };
+      if (row.category === 'workshop-hairstyle-grid') {
+        displayCategory = '发型设计';
+        displayFeatureType = 'hairstyle';
+      }
+      if (row.category === 'workshop-emoji-grid') {
+        displayCategory = '表情包设计';
+        displayFeatureType = 'emoji-pack';
+      }
+      if (row.category === 'workshop-avatar-grid') {
+        displayCategory = '头像设计';
+        displayFeatureType = 'avatar';
+      }
+      if (row.category === 'workshop-outfit-change') {
+        displayCategory = row.templateCategory || '换装';
+        displayFeatureType = 'outfit';
+      }
+      return { ...row, displayCategory, displayFeatureType };
     });
   });
   ipcMain.handle('app:list-assets', async () => {
@@ -699,6 +738,7 @@ export function registerIpcHandlers(deps: {
       const lower = resolved.toLowerCase();
       const mimeType = lower.endsWith('.png') ? 'image/png'
         : lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg'
+        : lower.endsWith('.webp') ? 'image/webp'
         : 'image/png';
       return { ok: true as const, dataUrl: `data:${mimeType};base64,${b64}`, mimeType };
     } catch (err) {
@@ -908,7 +948,7 @@ export function registerIpcHandlers(deps: {
       const entries = fs.readdirSync(testOutputsDir);
       // 该目录为测试图专用，全量列出图片即可（saveBuffer 会给文件名加 <ts>_<uuid>_ 前缀，
       // 不再以 test_ 开头，故不按前缀过滤）
-      const files = entries.filter((name) => /\.(png|jpe?g)$/i.test(name));
+      const files = entries.filter((name) => /\.(png|jpe?g|webp)$/i.test(name));
       return { files, dir: testOutputsDir };
     } catch {
       return { files: [] as string[], dir: testOutputsDir };
@@ -944,7 +984,7 @@ export function registerIpcHandlers(deps: {
     try {
       if (fs.existsSync(testOutputsDir)) {
         const entries = fs.readdirSync(testOutputsDir)
-          .filter((name) => /\.(png|jpe?g)$/i.test(name));
+          .filter((name) => /\.(png|jpe?g|webp)$/i.test(name));
         for (const name of entries) {
           const filePath = path.join(testOutputsDir, name);
           if (knownPaths.has(path.resolve(filePath))) continue;

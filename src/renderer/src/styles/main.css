@@ -84,6 +84,7 @@
   --sidebar-w: 200px;
   --content-w: 840px;
   --panel-w: 380px;
+  --prefetch-w: 132px;
   /* 内容区水平内边距：左右对称 */
   --content-padding-left: 24px;
   --content-padding-right: 24px;

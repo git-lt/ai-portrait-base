@@ -1,14 +1,42 @@
 <template>
   <section class="content">
+    <!-- 左侧：预处理素材库（所有历史 succeeded 预处理结果，垂直滚动） -->
+    <aside class="prefetch-panel">
+      <div class="prefetch-title">预处理素材</div>
+      <div class="prefetch-list">
+        <div v-if="!prefetchList.length" class="prefetch-empty">暂无预处理素材</div>
+        <div
+          v-for="item in prefetchList"
+          :key="item.id"
+          class="prefetch-item"
+          :class="{ active: item.id === selectedPrefetchId }"
+          tabindex="0"
+          :title="`生成于 ${item.createdAt}`"
+          @click="selectPrefetch(item)"
+          @keydown.enter.self="selectPrefetch(item)"
+        >
+          <img :src="item.dataUrl" class="prefetch-thumb" alt="预处理结果" />
+          <button
+            type="button"
+            class="prefetch-del"
+            title="删除该预处理素材"
+            @click.stop="deletePrefetch(item)"
+          >
+            <DeleteIcon class="result-action-icon" />
+          </button>
+        </div>
+      </div>
+    </aside>
+
     <div class="center">
       <div class="photo-card">
-        <!-- 未上传：显示上传区 -->
+        <!-- 未上传且未选中任何预处理素材：显示上传区 -->
         <UFileUpload
-          v-if="!uploadedPath && !uploadStage"
+          v-if="!uploadedPath && !uploadStage && !enhancedDataUrl"
           ref="uploadRef"
           v-model="file"
-          accept="image/jpeg,image/png"
-          label="拖拽或点击上传自拍照片"
+          :accept="ACCEPTED_IMAGE_TYPES"
+          label="拖拽、粘贴或点击上传自拍照片"
           variant="area"
           :multiple="false"
           :file-delete="false"
@@ -25,7 +53,7 @@
             <UIcon name="i-lucide-cloud-upload" class="upload-cloud-icon" />
           </template>
           <template #description>
-            <span class="upload-desc">支持 JPG / PNG 格式，大小不超过 10MB</span>
+            <span class="upload-desc">支持 {{ IMAGE_FORMAT_LABEL }} 格式，大小不超过 10MB</span>
             <div class="upload-tips">
               <div class="tips-group">
                 <span class="tips-label pass"><CheckCircleFilledIcon class="badge-icon" />建议</span>
@@ -65,6 +93,14 @@
           :after="enhancedDataUrl"
         />
 
+        <!-- 选中历史预处理项（无原图对比）：单图预览 -->
+        <img
+          v-else-if="enhancedDataUrl"
+          :src="enhancedDataUrl"
+          class="photo-preview"
+          alt="预处理结果"
+        />
+
         <!-- 预处理失败：原图上叠加错误信息与重试按钮 -->
         <div v-else-if="prefetchState === 'failed' && originalDataUrl" class="photo-overlay">
           <img :src="originalDataUrl" class="photo-preview" alt="上传照片" />
@@ -90,22 +126,22 @@
           alt="上传照片"
         />
 
-        <!-- 替换图片：上传成功后显示在底部 -->
+        <!-- 替换/上传图片：已上传或已选中历史预处理素材时显示在底部 -->
         <button
-          v-if="uploadedPath && !uploadStage"
+          v-if="(uploadedPath || enhancedDataUrl) && !uploadStage"
           class="replace-btn"
           @click="triggerReplace"
         >
           <RefreshIcon class="replace-icon" />
-          <span>替换图片</span>
+          <span>{{ uploadedPath ? '替换图片' : '上传新图' }}</span>
         </button>
 
-        <!-- 隐藏的原生文件选择器：已上传后用于「替换图片」 -->
+        <!-- 隐藏的原生文件选择器：已上传或已选中历史预处理素材时用于「替换/上传」 -->
         <input
-          v-if="uploadedPath && !uploadStage"
+          v-if="(uploadedPath || enhancedDataUrl) && !uploadStage"
           ref="replaceInputRef"
           type="file"
-          accept="image/jpeg,image/png"
+          :accept="ACCEPTED_IMAGE_TYPES"
           class="hidden-upload"
           @change="onReplaceInput"
         />
@@ -156,12 +192,37 @@
           </div>
 
           <!-- 已完成的结果卡片 -->
-          <div v-for="item in results" :key="item.path" class="result-item" :class="{ 'is-base': item.path === basePhotoPath }">
+          <div
+            v-for="item in results"
+            :key="item.path"
+            class="result-item"
+            :class="{ 'is-base': item.path === basePhotoPath }"
+            tabindex="0"
+            role="button"
+            title="点击放大预览"
+            @click="openImageViewer(item.dataUrl)"
+            @keydown.enter.self="openImageViewer(item.dataUrl)"
+          >
             <img :src="item.dataUrl" class="result-image" alt="生成结果" />
-            <!-- 删除操作：右上角悬浮按钮 -->
-            <button class="result-delete-btn" title="删除结果" @click.stop="deleteResult(item)">
-              <DeleteIcon class="result-delete-icon" />
-            </button>
+            <!-- 预览 / 删除操作：右上角悬浮按钮组 -->
+            <div class="result-actions">
+              <button
+                type="button"
+                class="result-action result-action-preview"
+                title="放大预览"
+                @click.stop="openImageViewer(item.dataUrl)"
+              >
+                <UIcon name="i-lucide-eye" />
+              </button>
+              <button
+                type="button"
+                class="result-action result-action-delete"
+                title="删除结果"
+                @click.stop="deleteResult(item)"
+              >
+                <DeleteIcon class="result-action-icon" />
+              </button>
+            </div>
             <!-- 已设为底片：右上角徽标 -->
             <span v-if="item.path === basePhotoPath" class="base-badge">底片</span>
             <!-- 底部渐变遮罩 + 设为底片操作 -->
@@ -169,7 +230,7 @@
               <button
                 class="base-btn"
                 :class="{ active: item.path === basePhotoPath }"
-                @click="toggleBase(item.path)"
+                @click.stop="toggleBase(item.path)"
               >
                 <StarIcon class="badge-icon" />
                 <span>{{ item.path === basePhotoPath ? '已设为底片' : '设为底片' }}</span>
@@ -315,6 +376,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { api as viewerApi } from 'v-viewer';
 import {
   CheckCircleFilledIcon,
   DeleteIcon,
@@ -324,7 +386,28 @@ import {
   TipsIcon
 } from 'tdesign-icons-vue-next';
 import { compressImage, validateImage } from '../utils/imageCompress';
+import { ACCEPTED_IMAGE_TYPES, IMAGE_FORMAT_LABEL, getImageFileFromPaste, isEditablePasteTarget } from '../utils/imageUpload';
 import BeforeAfterSlider from '../components/BeforeAfterSlider.vue';
+
+async function openImageViewer(src: string) {
+  let title: string | false = false;
+  try {
+    const dims = await new Promise<{ w: number; h: number } | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+    if (dims) title = `${dims.w} × ${dims.h}`;
+  } catch {
+    /* 取尺寸失败：无标题 */
+  }
+
+  viewerApi({
+    images: [src],
+    options: { title, navbar: false, initialViewIndex: 0 }
+  });
+}
 
 // 证件照默认提示词模板（权威默认 + 「恢复默认」源头），{{...}} 为占位符，由表单选择填充
 const DEFAULT_CERTIFICATE_PROMPT_TEMPLATE = [
@@ -467,6 +550,11 @@ const enhancedPath = ref<string | null>(null);     // AI 预处理产物落盘�
 const prefetchError = ref<string | null>(null);    // 预处理失败原因
 let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 
+// 预处理素材库（所有历史 succeeded 预处理结果，跨会话可复用）
+type PrefetchItem = { id: string; path: string; dataUrl: string; createdAt: string };
+const prefetchList = ref<PrefetchItem[]>([]);
+const selectedPrefetchId = ref<string | null>(null);
+
 // 上传状态：null | 'compressing' | 'uploading'
 type UploadStage = null | 'compressing' | 'uploading';
 const uploadStage = ref<UploadStage>(null);
@@ -481,11 +569,12 @@ const stageText = computed(() =>
       : ''
 );
 
-const canGenerate = computed(() => Boolean(uploadedPath.value));
+// 可生成条件：有已上传图，或已选中一张预处理素材（支持复用历史预处理结果直接生成）
+const canGenerate = computed(() => Boolean(uploadedPath.value || enhancedPath.value));
 
 // 文件变化：先清理上一次上传的孤立文件，再走 校验 → 压缩 → 落盘 流程
 async function onFileChange() {
-  // 切换图片时清理上一次生成结果与预处理状态
+  // 切换图片时清理上一次生成结果与当前预处理状态（保留 prefetchList 素材库）
   stopPolling();
   stopPrefetchPolling();
   taskState.value = 'idle';
@@ -499,6 +588,7 @@ async function onFileChange() {
   enhancedPath.value = null;
   prefetchError.value = null;
   uploadError.value = null;
+  selectedPrefetchId.value = null;
 
   // 清理上一次上传
   const previous = uploadedPath.value;
@@ -613,7 +703,7 @@ async function runPrefetch(inputPath: string) {
 
 function startPrefetchPolling() {
   stopPrefetchPolling();
-  prefetchTimer = setTimeout(pollPrefetchOnce, 1500);
+  prefetchTimer = setTimeout(pollPrefetchOnce, 500);
 }
 
 async function pollPrefetchOnce() {
@@ -638,6 +728,16 @@ async function pollPrefetchOnce() {
         enhancedPath.value = task.outputPath;
         const data = await window.portraitbase.readFileData(task.outputPath);
         enhancedDataUrl.value = data.ok ? data.dataUrl : null;
+        // 当前会话新预处理成功 → 追加到素材库顶部并选中
+        if (data.ok && !prefetchList.value.some((p) => p.id === task.id)) {
+          prefetchList.value.unshift({
+            id: task.id,
+            path: task.outputPath,
+            dataUrl: data.dataUrl,
+            createdAt: new Date().toISOString()
+          });
+          selectedPrefetchId.value = task.id;
+        }
       }
       stopPrefetchPolling();
       return;
@@ -686,6 +786,16 @@ function onReplaceInput(e: Event) {
   input.value = '';
 }
 
+function onPaste(event: ClipboardEvent) {
+  if (uploadStage.value || taskState.value === 'running' || isEditablePasteTarget(event.target)) return;
+  const pasted = getImageFileFromPaste(event);
+  if (!pasted) return;
+
+  event.preventDefault();
+  file.value = pasted;
+  void onFileChange();
+}
+
 // 把字节数格式化为人类可读（B / KB / MB）
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -725,12 +835,12 @@ async function runTask() {
   startPolling();
 }
 
-// 轮询任务状态：每 1.5s 拉一次 listTasks，更新状态机
+// 轮询任务状态：每 0.5s 拉一次 listTasks，更新状态机
 function startPolling() {
   stopPolling();
   const id = taskId.value;
   if (!id) return;
-  pollTimer = setTimeout(pollOnce, 1500);
+  pollTimer = setTimeout(pollOnce, 500);
 }
 
 async function pollOnce() {
@@ -841,6 +951,65 @@ async function loadBasePhoto() {
   }
 }
 
+// 进入页面时加载所有历史 succeeded 预处理结果（跨会话素材库）
+async function loadPrefetchList() {
+  try {
+    const tasks = (await window.portraitbase.listTasks()) as Array<{
+      id: string;
+      category: string;
+      status: string;
+      outputPath?: string | null;
+      createdAt?: string;
+    }>;
+    // 仅取已成功的预处理任务，按时间倒序（新 → 旧）
+    const done = tasks
+      .filter((t) => t.category === 'prefetch' && t.status === 'succeeded' && t.outputPath)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+    for (const t of done) {
+      const data = await window.portraitbase.readFileData(t.outputPath!);
+      if (data.ok && !prefetchList.value.some((p) => p.path === t.outputPath)) {
+        prefetchList.value.push({
+          id: t.id,
+          path: t.outputPath!,
+          dataUrl: data.dataUrl,
+          createdAt: t.createdAt || new Date().toISOString()
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[GeneratePage] 读取预处理素材失败：', err);
+  }
+}
+
+// 选中某张预处理素材：切换中间预览 + 设为生成输入
+function selectPrefetch(item: PrefetchItem) {
+  selectedPrefetchId.value = item.id;
+  enhancedPath.value = item.path;
+  enhancedDataUrl.value = item.dataUrl;
+  // 注意：originalDataUrl 不在此处改动。
+  // - 当前会话刚上传并预处理：originalDataUrl 有值 → 中间走 BeforeAfterSlider 对比
+  // - 选中历史项（originalDataUrl 为空）→ 中间走「单图预览」分支
+}
+
+// 删除某张预处理素材：清库 + 清文件
+async function deletePrefetch(item: PrefetchItem) {
+  if (!confirm('确定删除这张预处理素材吗？将同时移除本地文件与记录。')) return;
+  const res = await window.portraitbase.deleteHistoryTask(item.id);
+  if (!res.ok) {
+    alert(res.error || '删除失败');
+    return;
+  }
+  const idx = prefetchList.value.findIndex((p) => p.id === item.id);
+  if (idx >= 0) prefetchList.value.splice(idx, 1);
+  // 删除的是当前选中项 → 重置选中与生成输入
+  if (selectedPrefetchId.value === item.id) {
+    selectedPrefetchId.value = null;
+    enhancedPath.value = null;
+    enhancedDataUrl.value = null;
+  }
+}
+
 // 设为底片 / 取消底片（全局唯一）
 async function toggleBase(path: string) {
   if (basePhotoPath.value === path) {
@@ -914,12 +1083,15 @@ async function savePromptModal() {
 }
 
 onMounted(() => {
+  document.addEventListener('paste', onPaste);
   void loadHistoryResults();
   void loadBasePhoto();
   void loadPromptTemplates();
+  void loadPrefetchList();
 });
 
 onUnmounted(() => {
+  document.removeEventListener('paste', onPaste);
   stopPolling();
   stopPrefetchPolling();
 });
@@ -928,7 +1100,7 @@ onUnmounted(() => {
 <style scoped>
 .content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--panel-w);
+  grid-template-columns: var(--prefetch-w) minmax(0, 1fr) var(--panel-w);
   gap: 0;
   height: 100%;
   min-height: 0;
@@ -943,6 +1115,105 @@ onUnmounted(() => {
   padding: var(--content-padding-right);
   padding-left: var(--content-padding-left);
   overflow: auto;
+}
+
+/* 左侧预处理素材库面板 */
+.prefetch-panel {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg-panel);
+  border-right: 1px solid var(--color-border-subtle);
+}
+
+.prefetch-title {
+  flex: none;
+  padding: var(--panel-padding) var(--space-md) var(--space-sm);
+  color: var(--color-text-label);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.prefetch-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: 0 var(--space-md) var(--space-md);
+}
+
+.prefetch-item {
+  position: relative;
+  flex: none;
+  cursor: pointer;
+}
+
+.prefetch-item:focus-visible {
+  outline: 2px solid var(--color-accent-primary);
+  outline-offset: 3px;
+  border-radius: var(--radius-md);
+}
+
+.prefetch-thumb {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  display: block;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-card);
+}
+
+/* 选中态：紫色高亮边框（复用 TemplatePage 选中样式模式） */
+.prefetch-item.active .prefetch-thumb {
+  border-color: var(--color-accent-primary);
+  box-shadow: 0 0 0 2px var(--color-accent-primary), 0 0 18px rgba(147, 51, 234, 0.35);
+}
+
+/* hover 删除按钮（复用 .result-action 视觉模式） */
+.prefetch-del {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 5, 27, 0.78);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: background 0.15s ease, opacity 0.2s ease, transform 0.15s ease;
+}
+
+.prefetch-item:hover .prefetch-del,
+.prefetch-item:focus-within .prefetch-del {
+  opacity: 1;
+}
+
+.prefetch-del:hover {
+  background: var(--color-error);
+  transform: translateY(-1px);
+}
+
+.prefetch-empty {
+  flex: none;
+  padding: var(--space-lg) var(--space-sm);
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--color-border-default);
+  background: var(--color-bg-card);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  text-align: center;
+  line-height: 1.5;
 }
 
 .photo-card {
@@ -1172,6 +1443,13 @@ onUnmounted(() => {
   position: relative;
   flex: none;
   width: 150px;
+  cursor: zoom-in;
+}
+
+.result-item:focus-visible {
+  outline: 2px solid var(--color-accent-primary);
+  outline-offset: 3px;
+  border-radius: var(--radius-md);
 }
 
 /* 底部渐变遮罩 + 操作（hover 时显现） */
@@ -1221,34 +1499,53 @@ onUnmounted(() => {
   height: 12px;
 }
 
-.result-delete-btn {
+.result-actions {
   position: absolute;
   top: 6px;
   right: 6px;
   z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.result-item:hover .result-actions,
+.result-item:focus-within .result-actions {
+  opacity: 1;
+}
+
+.result-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 26px;
   height: 26px;
+  padding: 0;
+  border: 0;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-default);
-  background: var(--color-bg-card);
-  color: var(--color-text-secondary);
-  opacity: 0;
-  transition: opacity 0.2s ease, border-color 0.15s ease, color 0.15s ease;
+  background: rgba(16, 5, 27, 0.78);
+  color: #fff;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
 }
 
-.result-item:hover .result-delete-btn {
-  opacity: 1;
+.result-action:hover {
+  transform: translateY(-1px);
 }
 
-.result-delete-btn:hover {
-  border-color: var(--color-error);
-  color: var(--color-error);
+.result-action-preview:hover {
+  background: var(--color-accent-primary);
 }
 
-.result-delete-icon {
+.result-action-delete:hover {
+  background: var(--color-error);
+}
+
+.result-action .icon,
+.result-action [class*='i-lucide'],
+.result-action-icon {
   width: 14px;
   height: 14px;
 }
@@ -1687,6 +1984,10 @@ onUnmounted(() => {
 @media (max-width: 1200px) {
   .content {
     grid-template-columns: 1fr;
+  }
+
+  .prefetch-panel {
+    display: none;
   }
 
   .photo-card,

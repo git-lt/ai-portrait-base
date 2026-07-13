@@ -64,7 +64,7 @@ app.whenReady().then(async () => {
   const db = new DatabaseService(paths.dbPath);
   const files = new FileService(paths);
   const ai = new AiService(db, files, logger);
-  const tasks = new TaskService(db, files, ai);
+  const tasks = new TaskService(db, files, ai, logger);
   const stats = new StatsService(db, logger);
 
   registerIpcHandlers({ db, files, tasks, ai, stats, dialog, logger });

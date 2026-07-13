@@ -1,81 +1,111 @@
 <template>
   <section class="history-page">
-    <div v-if="loading" class="state-tip">
-      <span class="spinner" />
-      <span>正在加载生成历史…</span>
-    </div>
+    <div class="body">
+      <nav v-if="!loading && !loadError && items.length" class="nav-pane">
+        <div class="nav-section">
+          <div class="nav-section-title">场景类型</div>
+          <ul class="nav-list">
+            <li
+              v-for="ft in featureTypes"
+              :key="ft.value"
+              class="nav-item"
+              :class="{ active: activeFeatureType === ft.value }"
+              @click="activeFeatureType = ft.value"
+            >
+              <span class="nav-leading">
+                <UIcon :name="ft.icon" class="nav-icon" />
+              </span>
+              <span class="nav-label">{{ ft.label }}</span>
+              <span v-if="featureTypeCount(ft.value)" class="nav-count">{{ featureTypeCount(ft.value) }}</span>
+            </li>
+          </ul>
+        </div>
+      </nav>
 
-    <div v-else-if="loadError" class="state-tip error">
-      <UIcon name="i-lucide-circle-alert" class="state-icon" />
-      <span>{{ loadError }}</span>
-      <button class="retry-btn" @click="loadHistory">重试</button>
-    </div>
-
-    <div v-else-if="!items.length" class="state-tip empty">
-      <UIcon name="i-lucide-images" class="empty-icon" />
-      <span>还没有生成历史。</span>
-      <RouterLink to="/generate" class="link-btn">去生成</RouterLink>
-    </div>
-
-    <div v-else class="history-shell">
-      <aside class="category-sidebar">
-        <UTabs
-          v-model="activeCategory"
-          :items="categoryTabs"
-          :content="false"
-          size="md"
-          variant="link"
-          orientation="vertical"
-          class="category-tabs"
-        />
-      </aside>
-
-      <div class="history-body">
-        <div class="group-header">
-          <span class="group-count">共 {{ activeCategoryCount }} 张</span>
-          <UButton
-            icon="i-lucide-refresh-cw"
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            :disabled="refreshing"
-            @click="loadHistory"
-          >刷新</UButton>
+      <div class="list-pane">
+        <div v-if="loading" class="state-tip">
+          <span class="spinner" />
+          <span>正在加载生成历史…</span>
         </div>
 
-        <div v-if="activeItems.length" class="grid">
-        <article v-for="item in activeItems" :key="item.id" class="card">
-          <div class="cover">
-            <img
-              v-if="item.dataUrl"
-              :src="item.dataUrl"
-              :alt="itemTitle(item)"
-              class="cover-img"
-            />
-            <div v-else class="cover-placeholder">
-              <UIcon name="i-lucide-image" class="cover-icon" />
-            </div>
+        <div v-else-if="loadError" class="state-tip error">
+          <UIcon name="i-lucide-circle-alert" class="state-icon" />
+          <span>{{ loadError }}</span>
+          <button class="retry-btn" @click="loadHistory">重试</button>
+        </div>
 
-            <div class="category-badge">{{ item.displayCategory }}</div>
-            <div class="cover-actions">
-              <button class="icon-btn" title="在文件夹中显示" @click="revealItem(item)">
-                <UIcon name="i-lucide-folder-search" />
-              </button>
-              <button class="icon-btn danger" title="删除" @click="deleteItem(item)">
-                <UIcon name="i-lucide-trash-2" />
-              </button>
+        <div v-else-if="!items.length" class="state-tip empty">
+          <UIcon name="i-lucide-images" class="empty-icon" />
+          <span>还没有生成历史。</span>
+          <RouterLink to="/generate" class="link-btn">去生成</RouterLink>
+        </div>
+
+        <div v-else class="group">
+          <div class="group-header">
+            <div class="group-title-wrap">
+              <span class="group-title">{{ activeFeatureLabel }}</span>
+              <span class="group-count">
+                共 {{ sceneItems.length }} 张
+                <span v-if="activeCategory !== null" class="group-count-filtered">· 筛选 {{ activeItems.length }}</span>
+              </span>
             </div>
+            <UButton
+              icon="i-lucide-refresh-cw"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              :disabled="refreshing"
+              @click="loadHistory"
+            >刷新</UButton>
           </div>
 
-          <div class="card-meta">
-            <div class="card-title" :title="itemTitle(item)">{{ itemTitle(item) }}</div>
-            <div class="card-time">{{ formatTime(item.finishedAt || item.createdAt) }}</div>
+          <div v-if="currentCategories.length" class="subcat-bar">
+            <button
+              class="subcat-chip"
+              :class="{ active: activeCategory === null }"
+              @click="activeCategory = null"
+            >全部</button>
+            <button
+              v-for="cat in currentCategories"
+              :key="cat"
+              class="subcat-chip"
+              :class="{ active: activeCategory === cat }"
+              @click="activeCategory = cat"
+            >{{ cat }}</button>
           </div>
-        </article>
-      </div>
 
-        <div v-else class="state-tip empty inline-empty">
-          <span>该分类下还没有生成照片。</span>
+          <div v-if="activeItems.length" class="grid">
+            <article v-for="item in activeItems" :key="item.id" class="card">
+              <div class="cover">
+                <img
+                  v-if="item.dataUrl"
+                  :src="item.dataUrl"
+                  :alt="itemTitle(item)"
+                  class="cover-img"
+                />
+                <div v-else class="cover-placeholder">
+                  <UIcon name="i-lucide-image" class="cover-icon" />
+                </div>
+
+                <div class="category-badge">{{ item.displayCategory }}</div>
+                <div class="cover-actions">
+                  <button class="icon-btn" title="在文件夹中显示" @click="revealItem(item)">
+                    <UIcon name="i-lucide-folder-search" />
+                  </button>
+                  <button class="icon-btn danger" title="删除" @click="deleteItem(item)">
+                    <UIcon name="i-lucide-trash-2" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="card-title" :title="itemTitle(item)">{{ itemTitle(item) }}</div>
+              <div class="card-meta">{{ formatTime(item.finishedAt || item.createdAt) }}</div>
+            </article>
+          </div>
+
+          <div v-else class="state-tip empty inline-empty">
+            <span>该场景下还没有生成照片。</span>
+          </div>
         </div>
       </div>
     </div>
@@ -83,14 +113,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
+
+type FeatureType = 'legacy' | 'hairstyle' | 'emoji-pack' | 'avatar' | 'outfit';
 
 type HistoryItem = {
   id: string;
   category: string;
   displayCategory: string;
+  displayFeatureType?: FeatureType;
   templateId: string;
   templateName: string | null;
+  templateCategory?: string | null;
+  templateFeatureType?: FeatureType | null;
   outputPath: string;
   params: string;
   createdAt: string;
@@ -102,10 +137,11 @@ type DisplayHistoryItem = HistoryItem & { dataUrl: string | null };
 
 type TemplateRow = {
   category: string;
+  featureType?: FeatureType;
 };
 
-const ALL_CATEGORY = '全部';
-const TEMPLATE_CATEGORY_ORDER = [
+/** 人像场景下的固定子分类顺序（与模板管理保持一致） */
+const PORTRAIT_CATEGORY_ORDER = [
   '职业形象',
   '标准证件',
   '毕业记念',
@@ -114,55 +150,104 @@ const TEMPLATE_CATEGORY_ORDER = [
   '动漫卡通',
   '国风古风'
 ] as const;
-const EXTRA_CATEGORY_ORDER = ['证件照', '参考图生成', '高清修复', '发型设计', '表情包设计', '头像设计', '换装'] as const;
+
+const featureTypes = [
+  { value: 'legacy', label: '人像', icon: 'i-lucide-user-round' },
+  { value: 'hairstyle', label: '发型', icon: 'i-lucide-scissors' },
+  { value: 'emoji-pack', label: '表情', icon: 'i-lucide-smile' },
+  { value: 'avatar', label: '头像', icon: 'i-lucide-circle-user' },
+  { value: 'outfit', label: '服装', icon: 'i-lucide-shirt' }
+] as const;
 
 const loading = ref(true);
 const refreshing = ref(false);
 const loadError = ref<string | null>(null);
 const items = ref<DisplayHistoryItem[]>([]);
-const templateCategories = ref<string[]>([...TEMPLATE_CATEGORY_ORDER]);
-const activeCategory = ref<string>(ALL_CATEGORY);
-
-const buckets = computed<Map<string, DisplayHistoryItem[]>>(() => {
-  const map = new Map<string, DisplayHistoryItem[]>();
-  for (const item of items.value) {
-    const key = item.displayCategory || '未分类';
-    if (!map.has(key)) map.set(key, []);
-    map.get(key)!.push(item);
-  }
-  for (const group of map.values()) {
-    group.sort((a, b) => (b.finishedAt || b.createdAt).localeCompare(a.finishedAt || a.createdAt));
-  }
-  return map;
+const templateCategories = ref<Record<FeatureType, string[]>>({
+  legacy: [...PORTRAIT_CATEGORY_ORDER],
+  hairstyle: [],
+  'emoji-pack': [],
+  avatar: [],
+  outfit: []
 });
+const activeFeatureType = ref<FeatureType>('legacy');
+const activeCategory = ref<string | null>(null);
 
-const allCategories = computed(() => {
-  const ordered = [...templateCategories.value, ...EXTRA_CATEGORY_ORDER];
-  const dynamic = Array.from(buckets.value.keys())
-    .filter((category) => category !== ALL_CATEGORY && !ordered.includes(category))
+function normalizeFeatureType(value: string | null | undefined): FeatureType {
+  if (value === 'hairstyle' || value === 'emoji-pack' || value === 'avatar' || value === 'outfit') return value;
+  return 'legacy';
+}
+
+function featureTypeCount(ft: FeatureType): number {
+  return items.value.filter((item) => normalizeFeatureType(item.displayFeatureType || item.templateFeatureType) === ft).length;
+}
+
+const activeFeatureLabel = computed(
+  () => featureTypes.find((ft) => ft.value === activeFeatureType.value)?.label ?? ''
+);
+
+const sceneItems = computed<DisplayHistoryItem[]>(() =>
+  items.value
+    .filter((item) => normalizeFeatureType(item.displayFeatureType || item.templateFeatureType) === activeFeatureType.value)
+    .sort((a, b) => (b.finishedAt || b.createdAt).localeCompare(a.finishedAt || a.createdAt))
+);
+
+const currentCategories = computed<string[]>(() => {
+  const present = new Set<string>();
+  for (const item of sceneItems.value) {
+    const cat = (item.displayCategory || item.templateCategory || '').trim();
+    if (cat) present.add(cat);
+  }
+
+  const fromTemplates = templateCategories.value[activeFeatureType.value] ?? [];
+  if (activeFeatureType.value !== 'legacy') {
+    return Array.from(new Set([...fromTemplates, ...present])).sort((a, b) => a.localeCompare(b, 'zh'));
+  }
+
+  const fixed = PORTRAIT_CATEGORY_ORDER.slice();
+  const rest = Array.from(new Set([...fromTemplates, ...present]))
+    .filter((c) => !PORTRAIT_CATEGORY_ORDER.includes(c as (typeof PORTRAIT_CATEGORY_ORDER)[number]))
     .sort((a, b) => a.localeCompare(b, 'zh'));
-  return [...ordered, ...dynamic];
+  return [...fixed, ...rest];
 });
 
-const categoryTabs = computed(() => [
-  { label: ALL_CATEGORY, value: ALL_CATEGORY },
-  ...allCategories.value.map((category) => ({
-    label: category,
-    value: category
-  }))
-]);
+const activeItems = computed<DisplayHistoryItem[]>(() =>
+  activeCategory.value === null
+    ? sceneItems.value
+    : sceneItems.value.filter((item) => (item.displayCategory || item.templateCategory || '').trim() === activeCategory.value)
+);
 
-const activeItems = computed(() => {
-  if (activeCategory.value === ALL_CATEGORY) return items.value;
-  return buckets.value.get(activeCategory.value) ?? [];
+watch(activeFeatureType, () => {
+  activeCategory.value = null;
 });
 
 async function loadTemplateCategories() {
   const config = (await window.portraitbase.listConfig()) as { templates?: TemplateRow[] };
-  const customCategories = Array.from(
-    new Set((config.templates ?? []).map((tpl) => tpl.category).filter(Boolean))
-  ).filter((category) => !TEMPLATE_CATEGORY_ORDER.includes(category as (typeof TEMPLATE_CATEGORY_ORDER)[number]));
-  templateCategories.value = [...TEMPLATE_CATEGORY_ORDER, ...customCategories.sort((a, b) => a.localeCompare(b, 'zh'))];
+  const next: Record<FeatureType, string[]> = {
+    legacy: [...PORTRAIT_CATEGORY_ORDER],
+    hairstyle: [],
+    'emoji-pack': [],
+    avatar: [],
+    outfit: []
+  };
+
+  for (const tpl of config.templates ?? []) {
+    const category = (tpl.category || '').trim();
+    if (!category) continue;
+    const featureType = normalizeFeatureType(tpl.featureType);
+    if (!next[featureType].includes(category)) next[featureType].push(category);
+  }
+
+  next.legacy = [
+    ...PORTRAIT_CATEGORY_ORDER,
+    ...next.legacy
+      .filter((category) => !PORTRAIT_CATEGORY_ORDER.includes(category as (typeof PORTRAIT_CATEGORY_ORDER)[number]))
+      .sort((a, b) => a.localeCompare(b, 'zh'))
+  ];
+  for (const featureType of ['hairstyle', 'emoji-pack', 'avatar', 'outfit'] as const) {
+    next[featureType].sort((a, b) => a.localeCompare(b, 'zh'));
+  }
+  templateCategories.value = next;
 }
 
 async function loadHistory() {
@@ -174,7 +259,11 @@ async function loadHistory() {
       window.portraitbase.listHistory(),
       loadTemplateCategories()
     ]);
-    const nextItems = rows.map((row) => ({ ...row, dataUrl: null }));
+    const nextItems = rows.map((row) => ({
+      ...row,
+      displayFeatureType: normalizeFeatureType(row.displayFeatureType),
+      dataUrl: null
+    }));
     items.value = nextItems;
 
     await Promise.all(
@@ -188,8 +277,8 @@ async function loadHistory() {
       })
     );
 
-    if (activeCategory.value !== ALL_CATEGORY && !buckets.value.has(activeCategory.value)) {
-      activeCategory.value = ALL_CATEGORY;
+    if (activeCategory.value !== null && !currentCategories.value.includes(activeCategory.value)) {
+      activeCategory.value = null;
     }
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '加载生成历史失败';
@@ -204,11 +293,6 @@ function itemTitle(item: DisplayHistoryItem) {
   if (item.title) return item.title;
   return item.displayCategory;
 }
-
-const activeCategoryCount = computed(() => {
-  if (activeCategory.value === ALL_CATEGORY) return items.value.length;
-  return activeItems.value.length;
-});
 
 function formatTime(value: string) {
   const date = new Date(value);
@@ -234,8 +318,8 @@ async function deleteItem(item: DisplayHistoryItem) {
   }
   const idx = items.value.findIndex((entry) => entry.id === item.id);
   if (idx >= 0) items.value.splice(idx, 1);
-  if (activeCategory.value !== ALL_CATEGORY && !buckets.value.has(activeCategory.value)) {
-    activeCategory.value = ALL_CATEGORY;
+  if (activeCategory.value !== null && !currentCategories.value.includes(activeCategory.value)) {
+    activeCategory.value = null;
   }
 }
 
@@ -248,46 +332,128 @@ onMounted(loadHistory);
   padding-left: var(--content-padding-left);
   display: flex;
   flex-direction: column;
-  gap: var(--space-xl);
   min-height: 0;
 }
 
-.history-shell {
+.body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-columns: 120px minmax(0, 1fr);
   gap: var(--space-xl);
   align-items: start;
 }
 
-.category-sidebar {
+.nav-pane {
   position: sticky;
   top: 0;
-  align-self: start;
   max-height: 100%;
   overflow: auto;
-  border-right: 1px solid var(--color-border-subtle);
-  padding-right: var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  min-width: 0;
 }
 
-.category-tabs {
-  width: 100%;
+.nav-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
 }
 
-.category-tabs :deep(ul[role="tablist"]) {
-  width: 100%;
+.nav-section-title {
+  padding: 0 var(--space-sm);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-hint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-.history-body {
+.nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 7px var(--space-sm);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  user-select: none;
+}
+
+.nav-item:hover {
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+}
+
+.nav-item.active {
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
+}
+
+.nav-leading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  flex: none;
+}
+
+.nav-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.nav-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-count {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
+  flex: none;
+}
+
+.nav-item.active .nav-count {
+  color: var(--color-accent-light);
+  opacity: 0.8;
+}
+
+.list-pane {
   min-width: 0;
   min-height: 0;
   overflow: auto;
 }
 
+@media (max-width: 1080px) {
+  .body {
+    grid-template-columns: 1fr;
+  }
+
+  .nav-pane {
+    position: static;
+    max-height: none;
+  }
+}
+
 .group-header {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: var(--space-md);
   margin-bottom: var(--space-md);
@@ -311,30 +477,45 @@ onMounted(loadHistory);
   color: var(--color-text-hint);
 }
 
+.group-count-filtered {
+  color: var(--color-accent-light);
+}
+
+.subcat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+}
+
+.subcat-chip {
+  padding: 4px var(--space-md);
+  border-radius: var(--radius-full, 999px);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-bg-input);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.subcat-chip:hover {
+  border-color: var(--color-accent-primary);
+  color: var(--color-text-primary);
+}
+
+.subcat-chip.active {
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-bg);
+  color: var(--color-accent-light);
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: var(--space-lg);
-}
-
-@media (max-width: 900px) {
-  .history-shell {
-    grid-template-columns: 1fr;
-  }
-
-  .category-sidebar {
-    position: static;
-    border-right: 0;
-    border-bottom: 1px solid var(--color-border-subtle);
-    padding-right: 0;
-    padding-bottom: var(--space-md);
-  }
-
-  .category-tabs :deep(ul[role="tablist"]) {
-    flex-direction: row;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
 }
 
 .card {
@@ -433,13 +614,6 @@ onMounted(loadHistory);
   height: 14px;
 }
 
-.card-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
 .card-title {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
@@ -450,9 +624,14 @@ onMounted(loadHistory);
   text-overflow: ellipsis;
 }
 
-.card-time {
-  font-size: var(--font-size-xs);
+.card-meta {
+  margin-top: calc(var(--space-xs) * -1);
   color: var(--color-text-hint);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .state-tip {
