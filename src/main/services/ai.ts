@@ -165,6 +165,29 @@ const PREFETCH_FALLBACK_PROMPT =
 const CERTIFICATE_FALLBACK_PROMPT =
   '专业证件照，正面免冠半身，五官清晰，中性表情，光线均匀，皮肤自然，高清写实，保留本人特征';
 
+/** 老照片修复分类标识（与 PhotoRestorationPage.createTask 的 category 保持一致） */
+const PHOTO_RESTORATION_CATEGORY = 'workshop-photo-restoration';
+
+/**
+ * 老照片修复默认正面提示词。
+ * 来自产品/设计要求，保持与前端 PhotoRestorationPage 选项语义一致：
+ * 高保真修复，保留原始身份与构图，提升为专业摄影级 4K 画质。
+ */
+const PHOTO_RESTORATION_PROMPT =
+  '修复并增强提供的图像，保留原始身份、面部结构、比例和构图，' +
+  '高保真照片修复，超现实，自然皮肤纹理，精确细节，专业摄影外观，4K 输出，' +
+  '锐利但自然的焦点，现代电影照明，微妙的体积照明，专业色彩分级，景深，HDR，' +
+  '使用 Arri Alexa 拍摄，原始照片美学，杰作';
+
+/**
+ * 老照片修复默认负面提示词。
+ * 显式排除改变身份、风格迁移、绘画/卡通化等偏离修复目标的结果。
+ */
+const PHOTO_RESTORATION_NEGATIVE_PROMPT =
+  '创意重新诠释，风格改变，身份改变，面部重塑，夸张特征，卡通化，绘画，插图，' +
+  '过度锐化，塑料皮肤，模糊，噪点，胶片颗粒，JPEG 伪影，扭曲，错误解剖，' +
+  '过曝，低曝，褪色颜色';
+
 /** resolution 档位 → 与证件照 3:4 比例适配的实际尺寸（{w}x{h}，长边对齐，偶数） */
 function computeCertificateSize(resolution?: string): string {
   const longEdge = resolution === '4k' ? 4096 : resolution === '1k' ? 1024 : 2048;
@@ -313,6 +336,48 @@ export class AiService {
         );
       }
 
+      // 老照片修复：使用专属正/负面提示词，不走证件照兜底。
+      // 前端（PhotoRestorationPage）传入的 mode / repairModes / denoiseLevel / lightPortraitEnhancement
+      // 暂不参与提示词拼装（避免未校准的语义干扰），仅作为参数快照保留在任务记录中。
+      if (payload.category === PHOTO_RESTORATION_CATEGORY) {
+        this.logger.info('AiService:photo-restoration', '开始老照片修复', {
+          model: model.modelId,
+          baseUrl,
+          inputPath: payload.inputPath,
+          prompt: PHOTO_RESTORATION_PROMPT.slice(0, 160),
+          negativePrompt: PHOTO_RESTORATION_NEGATIVE_PROMPT.slice(0, 160),
+          protocol
+        });
+
+        if (protocol === 'gemini') {
+          return await this.generateImageWithGemini(
+            baseUrl,
+            model.apiKey.trim(),
+            model.modelId,
+            PHOTO_RESTORATION_PROMPT,
+            payload.inputPath,
+            payload.params?.resolution,
+            payload.params?.quality as string | undefined,
+            undefined,
+            payload.params?.aspectRatio as string | undefined,
+            PHOTO_RESTORATION_NEGATIVE_PROMPT
+          );
+        }
+
+        return await this.editImageForGeneration(
+          baseUrl,
+          model.apiKey.trim(),
+          model.modelId,
+          PHOTO_RESTORATION_PROMPT,
+          payload.inputPath,
+          payload.params?.resolution,
+          payload.params?.quality as string | undefined,
+          undefined,
+          payload.params?.aspectRatio as string | undefined,
+          PHOTO_RESTORATION_NEGATIVE_PROMPT
+        );
+      }
+
       const prompt = this.buildCertificatePrompt(payload.params || {});
       const referenceImage = typeof payload.params?.referenceImage === 'string'
         ? payload.params.referenceImage
@@ -405,13 +470,14 @@ export class AiService {
     resolution?: string,
     quality?: string,
     referenceImagePath?: string,
-    aspectRatio?: string
+    aspectRatio?: string,
+    negativePrompt?: string
   ): Promise<GenerateResult> {
     // 异步生图（仅 OpenAI 协议）：开关开启时改为 async 提交 + 轮询，返回类型一致。
     // prefetchEnhance 也经由本方法，故预处理底片路径同样受开关控制。
     if (this.isAsyncGenEnabled()) {
       return this.editImageForGenerationAsync(
-        baseUrl, apiKey, modelId, prompt, imagePath, resolution, quality, referenceImagePath, aspectRatio
+        baseUrl, apiKey, modelId, prompt, imagePath, resolution, quality, referenceImagePath, aspectRatio, negativePrompt
       );
     }
 
@@ -436,6 +502,11 @@ export class AiService {
     const size = this.resolveSize({ resolution: resolution as ResolutionTier, aspectRatio: aspectRatio as AspectRatio }) || computeCertificateSize(resolution);
     form.append('size', size);
     if (quality) form.append('quality', quality);
+    // 负面提示词：OpenAI 官方 /images/edits 不识别此字段（会忽略），
+    // 但多数 OpenAI 兼容的 SD 系后端会读取 negative_prompt。仅在非空时附带。
+    if (negativePrompt && negativePrompt.trim()) {
+      form.append('negative_prompt', negativePrompt.trim());
+    }
 
     const { res, text, latencyMs } = await this.safeFetch(`${baseUrl}/images/edits`, {
       method: 'POST',
@@ -489,7 +560,8 @@ export class AiService {
     resolution?: string,
     quality?: string,
     referenceImagePath?: string,
-    aspectRatio?: string
+    aspectRatio?: string,
+    negativePrompt?: string
   ): Promise<GenerateResult> {
     const buffer = fs.readFileSync(imagePath);
     const ext = imagePath.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
@@ -513,6 +585,9 @@ export class AiService {
     const size = this.resolveSize({ resolution: resolution as ResolutionTier, aspectRatio: aspectRatio as AspectRatio }) || computeCertificateSize(resolution);
     form.append('size', size);
     if (quality) form.append('quality', quality);
+    if (negativePrompt && negativePrompt.trim()) {
+      form.append('negative_prompt', negativePrompt.trim());
+    }
 
     const { res, text, latencyMs } = await this.safeFetch(`${baseUrl}/images/edits`, {
       method: 'POST',
@@ -998,7 +1073,8 @@ export class AiService {
     resolution?: string,
     quality?: string,
     referenceImagePath?: string,
-    aspectRatio?: string
+    aspectRatio?: string,
+    negativePrompt?: string
   ): Promise<GenerateResult> {
     const result = await this.requestGeminiImage(baseUrl, apiKey, modelId, prompt, {
       imagePath,
@@ -1006,6 +1082,7 @@ export class AiService {
       resolution,
       quality,
       aspectRatio,
+      negativePrompt,
       tag: 'gemini-generate'
     });
     if (!result.ok) return { ok: false, error: result.error };
@@ -1029,10 +1106,19 @@ export class AiService {
       resolution?: string;
       quality?: string;
       aspectRatio?: string;
+      negativePrompt?: string;
       tag: string;
     }
   ): Promise<{ ok: true; buffer: Buffer; mimeType: string; latencyMs: number } | { ok: false; error: string }> {
-    const parts: GeminiPart[] = [{ text: this.buildGeminiImagePrompt(prompt, opts.resolution, opts.quality, opts.aspectRatio) }];
+    const parts: GeminiPart[] = [{
+      text: this.buildGeminiImagePrompt(
+        prompt,
+        opts.resolution,
+        opts.quality,
+        opts.aspectRatio,
+        opts.negativePrompt
+      )
+    }];
     if (opts.imagePath) {
       const imageData = this.readImageData(opts.imagePath);
       if (!imageData.ok) return { ok: false, error: imageData.error };
@@ -1086,7 +1172,13 @@ export class AiService {
     };
   }
 
-  private buildGeminiImagePrompt(prompt: string, resolution?: string, quality?: string, aspectRatio?: string): string {
+  private buildGeminiImagePrompt(
+    prompt: string,
+    resolution?: string,
+    quality?: string,
+    aspectRatio?: string,
+    negativePrompt?: string
+  ): string {
     const constraints: string[] = [];
     if (aspectRatio) constraints.push(`输出图片比例为 ${aspectRatio}`);
     if (resolution) {
@@ -1094,6 +1186,10 @@ export class AiService {
       constraints.push(`长边约 ${longEdge}px`);
     }
     if (quality) constraints.push(`质量档位：${quality}`);
+    // Gemini 原生 generateContent 无独立 negative_prompt 字段，作为约束拼进文本。
+    if (negativePrompt && negativePrompt.trim()) {
+      constraints.push(`避免出现：${negativePrompt.trim()}`);
+    }
     if (constraints.length === 0) return prompt;
     return `${prompt}\n\n输出要求：${constraints.join('，')}。`;
   }

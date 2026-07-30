@@ -104,7 +104,7 @@ async function upload(value: File) {
     uploadError.value = valid.error;
     return;
   }
-  const data = await compressImage(value);
+  const data = await compressImage(value, 1024);
   if (!data.ok) {
     uploadError.value = data.error;
     return;

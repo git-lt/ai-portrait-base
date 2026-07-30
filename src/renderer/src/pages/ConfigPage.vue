@@ -573,7 +573,7 @@ async function processRefFile(file: File) {
   uploadStage.value = 'compressing';
   let compressed;
   try {
-    compressed = await compressImage(file);
+    compressed = await compressImage(file, 1024);
   } catch {
     uploadStage.value = null;
     uploadError.value = '图片处理失败，请重试';

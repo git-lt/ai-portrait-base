@@ -2171,7 +2171,7 @@ async function uploadTestImage(f: File) {
   test.uploading = true;
   let compressed;
   try {
-    compressed = await compressImage(f);
+    compressed = await compressImage(f, 1024);
   } catch {
     test.uploading = false;
     test.uploadError = '图片处理失败，请重试';

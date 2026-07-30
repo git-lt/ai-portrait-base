@@ -2,17 +2,17 @@
  * 图片上传校验与压缩工具（渲染进程）。
  *
  * 流程：校验原始文件（大小 ≤ 10MB、格式为 JPG/PNG/WebP）→
- *      压缩到最长边 512px 的 JPEG（质量从 0.85 递减到 0.6，直到 ≤ 3MB）。
+ *      压缩到最长边 1024px 的 JPEG（质量从 0.85 递减到 0.6，直到 ≤ 5MB）。
  *
  * 主进程会对最终落盘的字节再做一次大小与 magic bytes 校验，这里只负责快速反馈。
  */
 
 /** 原始文件大小上限：10MB */
 export const MAX_ORIGINAL_BYTES = 10 * 1024 * 1024;
-/** 压缩后目标大小上限：3MB */
-export const MAX_COMPRESSED_BYTES = 3 * 1024 * 1024;
+/** 压缩后目标大小上限：5MB */
+export const MAX_COMPRESSED_BYTES = 5 * 1024 * 1024;
 /** 压缩后最长边目标像素 */
-export const TARGET_LONGEST_EDGE = 512;
+export const TARGET_LONGEST_EDGE = 1024;
 
 export type ImageFormat = 'jpeg' | 'png' | 'webp';
 
@@ -139,11 +139,53 @@ async function canvasToBytes(
   });
 }
 
+export type EncodeOk = { ok: true; bytes: Uint8Array; width: number; height: number; size: number; mimeType: 'image/png' };
+export type EncodeErr = { ok: false; error: string };
+export type EncodeResult = EncodeOk | EncodeErr;
+
 /**
- * 压缩图片：最长边 512px、JPEG 输出、质量从 0.85 递减到 0.6 直至 ≤ 3MB。
- * 若到达质量下限仍未达标，则接受下限结果（继续上传，调用方可知晓实际尺寸）。
+ * 将图片无损转码为 PNG 字节（不改尺寸）。
+ * 用于主进程只接受 JPEG/PNG、但需保留原图画质的场景（如模板封面）：JPEG/PNG 原样使用，
+ * WebP 经 canvas 解码后以 PNG 重新编码落盘。
  */
-export async function compressImage(file: File): Promise<CompressResult> {
+export async function encodeOriginalAsPng(file: File): Promise<EncodeResult> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return { ok: false, error: '无法解析图片，请确认文件未损坏' };
+  }
+  const { width, height } = bitmap;
+  const { canvas, ctx } = createCanvas(width, height);
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close?.();
+
+  const toBlob = (): Promise<Blob | null> => {
+    if (canvas instanceof OffscreenCanvas) {
+      return canvas.convertToBlob({ type: 'image/png' });
+    }
+    return new Promise((resolve) => {
+      (canvas as HTMLCanvasElement).toBlob(resolve, 'image/png');
+    });
+  };
+
+  const blob = await toBlob();
+  if (!blob) return { ok: false, error: '图片转码失败' };
+  const buf = await blob.arrayBuffer();
+  return { ok: true, bytes: new Uint8Array(buf), width, height, size: blob.size, mimeType: 'image/png' };
+}
+
+/**
+ * 压缩图片：最长边默认 1024px（可经 longestEdge 覆盖）、JPEG 输出、
+ * 质量从 0.85 递减到 0.6 直至 ≤ 5MB。
+ * 若到达质量下限仍未达标，则接受下限结果（继续上传，调用方可知晓实际尺寸）。
+ *
+ * @param longestEdge 最长边目标像素，默认 1024；原图更小则不放大。
+ */
+export async function compressImage(
+  file: File,
+  longestEdge: number = TARGET_LONGEST_EDGE
+): Promise<CompressResult> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);
@@ -156,7 +198,7 @@ export async function compressImage(file: File): Promise<CompressResult> {
   const { width, height } = scaleDown(
     bitmap.width,
     bitmap.height,
-    TARGET_LONGEST_EDGE
+    longestEdge
   );
 
   const { canvas, ctx } = createCanvas(width, height);

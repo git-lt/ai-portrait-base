@@ -608,11 +608,11 @@ async function onFileChange() {
     return;
   }
 
-  // 2. 压缩：最长边 1000px 的 JPEG，≤ 3MB
+  // 2. 压缩：最长边 1024px 的 JPEG，≤ 5MB
   uploadStage.value = 'compressing';
   let compressed;
   try {
-    compressed = await compressImage(current);
+    compressed = await compressImage(current, 1024);
   } catch {
     uploadStage.value = null;
     uploadError.value = '图片处理失败，请重试';

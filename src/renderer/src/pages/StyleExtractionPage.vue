@@ -156,6 +156,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { useToast } from '@nuxt/ui/composables';
 import WorkshopToolNav from '../components/WorkshopToolNav.vue';
 import TextFeatureResultCard from '../components/TextFeatureResultCard.vue';
 import { compressImage, validateImage } from '../utils/imageCompress';
@@ -202,6 +203,7 @@ const templateRows = ref<TemplateRow[]>([]);
 const addTemplateModalOpen = ref(false);
 const addTemplateSubmitting = ref(false);
 const addTemplateError = ref<string | null>(null);
+const toast = useToast();
 const addTemplateForm = reactive({
   featureType: '' as TemplateFeatureType | '',
   category: '' as TemplateCategory | '',
@@ -255,7 +257,7 @@ async function processFile(file: File) {
     return;
   }
   uploadStage.value = 'compressing';
-  const compressed = await compressImage(file);
+  const compressed = await compressImage(file, 1024);
   if (!compressed.ok) {
     uploadStage.value = null;
     uploadError.value = compressed.error;
@@ -430,6 +432,12 @@ async function onSubmitTemplateFromStyle() {
 
     addTemplateModalOpen.value = false;
     resetAddTemplateForm();
+    toast.add({
+      title: '已添加到模板库',
+      description: `「${name}」已保存，可在模板管理中查看`,
+      icon: 'i-lucide-circle-check',
+      color: 'success'
+    });
   } catch (err) {
     console.error('[StyleExtractionPage] 添加到模板库失败：', err);
     addTemplateError.value = err instanceof Error ? err.message : '添加失败，请重试';

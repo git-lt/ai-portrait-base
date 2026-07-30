@@ -130,7 +130,7 @@
               <div class="cover-preview-actions">
                 <UButton
                   icon="i-lucide-refresh-cw"
-                  color="neutral"
+                  color="primary"
                   variant="solid"
                   size="xs"
                   :disabled="submitting"
@@ -138,7 +138,7 @@
                 >替换</UButton>
                 <UButton
                   icon="i-lucide-trash-2"
-                  color="neutral"
+                  color="primary"
                   variant="solid"
                   size="xs"
                   :disabled="submitting"
@@ -271,7 +271,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { TipsIcon } from 'tdesign-icons-vue-next';
-import { compressImage, validateImage } from '../utils/imageCompress';
+import { encodeOriginalAsPng, validateImage } from '../utils/imageCompress';
 import { ACCEPTED_IMAGE_TYPES, IMAGE_FORMAT_LABEL, getImageFileFromPaste, isEditablePasteTarget } from '../utils/imageUpload';
 
 const DEFAULT_TEMPLATE_MODEL_ID = 'gpt-image-2';
@@ -388,6 +388,12 @@ watch(activeFeatureType, () => {
   resetForm();
 });
 
+// 新增模式下：选中二级分类时实时带入表单（编辑模式不覆盖正在编辑的分类）
+watch(activeCategory, (cat) => {
+  if (editingId.value) return;
+  form.value.category = cat ?? '';
+});
+
 async function loadTemplates() {
   loading.value = true;
   loadError.value = null;
@@ -458,7 +464,9 @@ const form = ref({
 
 function resetForm() {
   editingId.value = null;
-  form.value = { name: '', category: '', prompt: '', modelId: DEFAULT_TEMPLATE_MODEL_ID, tags: '', defaultCaption: '', sortOrder: 0, enabled: true };
+  // 新增模式：带入当前选中的二级分类（若已筛选），方便连续录入同分类模板
+  const presetCategory = activeCategory.value ?? '';
+  form.value = { name: '', category: presetCategory, prompt: '', modelId: DEFAULT_TEMPLATE_MODEL_ID, tags: '', defaultCaption: '', sortOrder: 0, enabled: true };
   coverPreview.value = null;
   savedCoverPath.value = null;
   coverFile.value = null;
@@ -528,7 +536,7 @@ watch(coverFile, (file) => {
   if (file) void processCoverFile(file);
 });
 
-/** 封面处理核心：校验 → 压缩 → 预览 → 落盘 */
+/** 封面处理核心：校验 → 预览 → 落盘（模板封面纯展示用，不压缩，保留原图画质） */
 async function processCoverFile(file: File) {
   coverError.value = null;
   // 校验
@@ -538,32 +546,36 @@ async function processCoverFile(file: File) {
     coverFile.value = null;
     return;
   }
-  // 压缩
-  let compressed;
-  try {
-    compressed = await compressImage(file);
-  } catch {
-    coverError.value = '图片处理失败，请重试';
-    coverFile.value = null;
-    return;
-  }
-  if (!compressed.ok) {
-    coverError.value = compressed.error;
-    coverFile.value = null;
-    return;
+
+  // 不压缩：JPEG/PNG 原始字节直接落盘；WebP 主进程不收，无损转 PNG 后落盘
+  let bytes: Uint8Array;
+  let mimeType: string;
+  if (validate.format === 'webp') {
+    const encoded = await encodeOriginalAsPng(file);
+    if (!encoded.ok) {
+      coverError.value = encoded.error;
+      coverFile.value = null;
+      return;
+    }
+    bytes = encoded.bytes;
+    mimeType = 'image/png';
+  } else {
+    const buf = await file.arrayBuffer();
+    bytes = new Uint8Array(buf);
+    mimeType = validate.format === 'png' ? 'image/png' : 'image/jpeg';
   }
 
   // 本地预览
   coverPreview.value = URL.createObjectURL(
-    new Blob([compressed.bytes as BlobPart], { type: 'image/jpeg' })
+    new Blob([bytes as BlobPart], { type: mimeType })
   );
 
   // 落盘到 templates/
   try {
     const res = await window.portraitbase.saveTemplateImage({
-      bytes: compressed.bytes,
+      bytes,
       fileName: file.name,
-      mimeType: 'image/jpeg'
+      mimeType
     });
     if (!res.ok) {
       coverError.value = res.error;
